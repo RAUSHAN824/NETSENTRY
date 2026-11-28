@@ -3,7 +3,7 @@ NIDS - PCAP based Network Intrusion Detection (Flask)
 
 - Koi database nahi: PCAP upload hota hai, analyze hota hai, result JSON me aata hai,
   aur temp file turant delete ho jati hai.
-- Run:  pip install flask scapy  
+- Run:  pip install flask scapy   ->   python app.py   ->   http://127.0.0.1:5000/
 """
 
 import math
@@ -17,6 +17,7 @@ from scapy.all import ARP, DNS, DNSQR, ICMP, IP, TCP, UDP, IPv6, PcapReader, Raw
 app = Flask(__name__)  # templates/ aur static/ is file ke folder se auto-detect hote hain
 app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024  # 200 MB upload limit
 ALLOWED_EXT = {".pcap", ".pcapng", ".cap"}
+APP_VERSION = "nids-app v3 (header-check)"  # /health pe dikhta hai: pakka karne ke liye ki sahi app.py chal raha hai
 
 # ----------------------------- Detection thresholds -----------------------------
 CFG = {
@@ -310,63 +311,64 @@ def analyze_pcap(path: str) -> dict:
     }
 
 
+# ----------------------------- Helpers -----------------------------
+def check_capture_header(path: str):
+    """Magic bytes dekh ke batata hai ki file asli PCAP/PCAPNG hai ya nahi."""
+    size = os.path.getsize(path)
+    if size == 0:
+        return "File empty hai (0 bytes). Upload poora nahi hua ya capture khali tha."
+    with open(path, "rb") as fh:
+        head = fh.read(8)
+    ok = (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x4d\x3c\xb2\xa1",
+          b"\xa1\xb2\x3c\x4d", b"\x0a\x0d\x0d\x0a")
+    if head[:4] in ok:
+        return None
+    if head[:2] == b"\x1f\x8b":
+        return "Ye .gz compressed file hai. Pehle unzip/extract karke asli .pcap upload karo."
+    if head[:4] == b"PK\x03\x04":
+        return "Ye .zip file hai. Pehle extract karke asli .pcap upload karo."
+    if head[:1] in (b"<", b"{") or head[:5].lower() in (b"<!doc", b"<html"):
+        return "Ye text/HTML file hai (shayad download page save ho gaya). Asli .pcap download karo."
+    return ("Ye valid PCAP/PCAPNG nahi hai (header galat). File ka extension sirf rename kiya gaya "
+            "ho ya capture corrupt ho sakta hai. Wireshark me kholke 'Save As' -> pcap karke dekho.")
+
+
 # ----------------------------- Routes -----------------------------
 @app.route("/")
 def dashboard():  # naam 'dashboard' hi rakho, HTML me url_for('dashboard') use hua hai
     return render_template("dashboard.html")
 
 
+@app.route("/health")
+def health():
+    return jsonify({"status": "ok", "version": APP_VERSION})
 
-    
+
 @app.route("/analyze", methods=["POST"])
 def analyze():
     f = request.files.get("pcap") or request.files.get("file")
-
     if not f or not f.filename:
-        return jsonify({
-            "error": "Koi file nahi mili. Form field ka naam 'pcap' rakho."
-        }), 400
+        return jsonify({"error": "Koi file nahi mili. Form field ka naam 'pcap' rakho."}), 400
 
     ext = os.path.splitext(f.filename)[1].lower()
-
     if ext not in ALLOWED_EXT:
-        return jsonify({
-            "error": "Sirf .pcap / .pcapng / .cap files allowed hain."
-        }), 400
+        return jsonify({"error": "Sirf .pcap / .pcapng / .cap files allowed hain."}), 400
 
     fd, tmp_path = tempfile.mkstemp(suffix=ext)
     os.close(fd)
-
     try:
         f.save(tmp_path)
-
-        # Analyze the PCAP file
+        problem = check_capture_header(tmp_path)
+        if problem:
+            return jsonify({"error": problem}), 422
         result = analyze_pcap(tmp_path)
-
         result["filename"] = f.filename
-
         return jsonify(result)
-
-    except Exception as e:
-        app.logger.exception("PCAP analysis failed")
-
-        return jsonify({
-            "error": f"PCAP analysis failed: {str(e)}"
-        }), 422
-
+    except Exception as e:  # corrupt / unsupported capture
+        return jsonify({"error": f"PCAP parse nahi ho paya: {e}"}), 422
     finally:
-        # Retry cleanup only after analysis has returned or raised.
         if os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except PermissionError:
-                app.logger.exception(
-                    "Temporary PCAP file is still in use: %s", tmp_path
-                )
-            except OSError:
-                app.logger.exception(
-                    "Could not delete temporary PCAP file: %s", tmp_path
-                )
+            os.remove(tmp_path)  # kuch bhi save nahi rehta
 
 
 @app.errorhandler(413)
@@ -375,4 +377,5 @@ def too_large(_):
 
 
 if __name__ == "__main__":
+    print(f"[*] {APP_VERSION} | http://127.0.0.1:5000/")
     app.run(host="127.0.0.1", port=5000, debug=True)
