@@ -316,8 +316,7 @@ def dashboard():  # naam 'dashboard' hi rakho, HTML me url_for('dashboard') use 
     return render_template("dashboard.html")
 
 
-@app.route("/analyze", methods=["POST"])
-def analyze():
+
     
 @app.route("/analyze", methods=["POST"])
 def analyze():
