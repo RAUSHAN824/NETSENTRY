@@ -3,7 +3,7 @@ NIDS - PCAP based Network Intrusion Detection (Flask)
 
 - Koi database nahi: PCAP upload hota hai, analyze hota hai, result JSON me aata hai,
   aur temp file turant delete ho jati hai.
-- Run:  pip install flask scapy   ->   python app.py   ->   http://127.0.0.1:5000/
+- Run:  pip install flask scapy  
 """
 
 import math
@@ -318,26 +318,56 @@ def dashboard():  # naam 'dashboard' hi rakho, HTML me url_for('dashboard') use 
 
 @app.route("/analyze", methods=["POST"])
 def analyze():
+    
+@app.route("/analyze", methods=["POST"])
+def analyze():
     f = request.files.get("pcap") or request.files.get("file")
+
     if not f or not f.filename:
-        return jsonify({"error": "Koi file nahi mili. Form field ka naam 'pcap' rakho."}), 400
+        return jsonify({
+            "error": "Koi file nahi mili. Form field ka naam 'pcap' rakho."
+        }), 400
 
     ext = os.path.splitext(f.filename)[1].lower()
+
     if ext not in ALLOWED_EXT:
-        return jsonify({"error": "Sirf .pcap / .pcapng / .cap files allowed hain."}), 400
+        return jsonify({
+            "error": "Sirf .pcap / .pcapng / .cap files allowed hain."
+        }), 400
 
     fd, tmp_path = tempfile.mkstemp(suffix=ext)
     os.close(fd)
+
     try:
         f.save(tmp_path)
+
+        # Analyze the PCAP file
         result = analyze_pcap(tmp_path)
+
         result["filename"] = f.filename
+
         return jsonify(result)
-    except Exception as e:  # corrupt / unsupported capture
-        return jsonify({"error": f"PCAP parse nahi ho paya: {e}"}), 422
+
+    except Exception as e:
+        app.logger.exception("PCAP analysis failed")
+
+        return jsonify({
+            "error": f"PCAP analysis failed: {str(e)}"
+        }), 422
+
     finally:
+        # Retry cleanup only after analysis has returned or raised.
         if os.path.exists(tmp_path):
-            os.remove(tmp_path)  # kuch bhi save nahi rehta
+            try:
+                os.remove(tmp_path)
+            except PermissionError:
+                app.logger.exception(
+                    "Temporary PCAP file is still in use: %s", tmp_path
+                )
+            except OSError:
+                app.logger.exception(
+                    "Could not delete temporary PCAP file: %s", tmp_path
+                )
 
 
 @app.errorhandler(413)
