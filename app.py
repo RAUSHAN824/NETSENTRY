@@ -8,6 +8,7 @@ NIDS - PCAP based Network Intrusion Detection (Flask)
 
 import math
 import os
+import struct
 import tempfile
 from collections import Counter, defaultdict
 
@@ -17,7 +18,7 @@ from scapy.all import ARP, DNS, DNSQR, ICMP, IP, TCP, UDP, IPv6, PcapReader, Raw
 app = Flask(__name__)  # templates/ aur static/ is file ke folder se auto-detect hote hain
 app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024  # 200 MB upload limit
 ALLOWED_EXT = {".pcap", ".pcapng", ".cap"}
-APP_VERSION = "nids-app v3 (header-check)"  # /health pe dikhta hai: pakka karne ke liye ki sahi app.py chal raha hai
+APP_VERSION = "nids-app v4 (supports modified-tcpdump pcap)"  # /health pe dikhta hai
 
 # ----------------------------- Detection thresholds -----------------------------
 CFG = {
@@ -312,6 +313,29 @@ def analyze_pcap(path: str) -> dict:
 
 
 # ----------------------------- Helpers -----------------------------
+# tcpdump ka "modified/extended" PCAP (magic a1b2cd34) Wireshark padh leta hai, Scapy nahi.
+# Har record header me 8 extra bytes (ifindex, protocol, pkt_type, pad) hote hain.
+# Yahan hum use standard PCAP me convert kar dete hain.
+KUZNETSOV_MAGICS = {b"\x34\xcd\xb2\xa1": "<", b"\xa1\xb2\xcd\x34": ">"}
+
+
+def convert_modified_pcap(src_path: str, dst_path: str, endian: str) -> None:
+    with open(src_path, "rb") as fin, open(dst_path, "wb") as fout:
+        gh = fin.read(24)
+        magic = b"\xd4\xc3\xb2\xa1" if endian == "<" else b"\xa1\xb2\xc3\xd4"
+        fout.write(magic + gh[4:])
+        while True:
+            rh = fin.read(24)
+            if len(rh) < 24:
+                break
+            incl_len = struct.unpack(endian + "I", rh[8:12])[0]
+            data = fin.read(incl_len)
+            if len(data) < incl_len:
+                break  # truncated last packet
+            fout.write(rh[:16])
+            fout.write(data)
+
+
 def check_capture_header(path: str):
     """Magic bytes dekh ke batata hai ki file asli PCAP/PCAPNG hai ya nahi."""
     size = os.path.getsize(path)
@@ -320,7 +344,7 @@ def check_capture_header(path: str):
     with open(path, "rb") as fh:
         head = fh.read(8)
     ok = (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x4d\x3c\xb2\xa1",
-          b"\xa1\xb2\x3c\x4d", b"\x0a\x0d\x0d\x0a")
+          b"\xa1\xb2\x3c\x4d", b"\x0a\x0d\x0d\x0a") + tuple(KUZNETSOV_MAGICS)
     if head[:4] in ok:
         return None
     if head[:2] == b"\x1f\x8b":
@@ -361,7 +385,20 @@ def analyze():
         problem = check_capture_header(tmp_path)
         if problem:
             return jsonify({"error": problem}), 422
-        result = analyze_pcap(tmp_path)
+
+        with open(tmp_path, "rb") as fh:
+            endian = KUZNETSOV_MAGICS.get(fh.read(4))
+        if endian:  # modified tcpdump format -> standard pcap
+            std_path = tmp_path + ".std"
+            try:
+                convert_modified_pcap(tmp_path, std_path, endian)
+                result = analyze_pcap(std_path)
+            finally:
+                if os.path.exists(std_path):
+                    os.remove(std_path)
+        else:
+            result = analyze_pcap(tmp_path)
+
         result["filename"] = f.filename
         return jsonify(result)
     except Exception as e:  # corrupt / unsupported capture
