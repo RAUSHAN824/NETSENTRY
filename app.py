@@ -1,0 +1,349 @@
+"""
+NIDS - PCAP based Network Intrusion Detection (Flask)
+
+- Koi database nahi: PCAP upload hota hai, analyze hota hai, result JSON me aata hai,
+  aur temp file turant delete ho jati hai.
+- Run:  pip install flask scapy   ->   python app.py   ->   http://127.0.0.1:5000/
+"""
+
+import math
+import os
+import tempfile
+from collections import Counter, defaultdict
+
+from flask import Flask, jsonify, render_template, request
+from scapy.all import ARP, DNS, DNSQR, ICMP, IP, TCP, UDP, IPv6, PcapReader, Raw
+
+app = Flask(__name__)  # templates/ aur static/ is file ke folder se auto-detect hote hain
+app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024  # 200 MB upload limit
+ALLOWED_EXT = {".pcap", ".pcapng", ".cap"}
+
+# ----------------------------- Detection thresholds -----------------------------
+CFG = {
+    "portscan_ports": 20,         # ek src se ek dst ke itne alag ports pe SYN -> port scan
+    "hostscan_hosts": 15,         # ek src ek hi port pe itne alag hosts -> host sweep
+    "syn_flood": 200,             # ek dst pe itne SYN packets
+    "syn_flood_ack_ratio": 0.2,   # SYN-ACK / SYN is se kam ho to flood
+    "bruteforce_attempts": 15,    # ek (src,dst,service) pe itne naye connections
+    "icmp_sweep_hosts": 10,       # ek src itne alag hosts ko ping kare
+    "icmp_flood": 200,            # ek src se itne ICMP echo
+    "udp_flood": 500,             # ek (src,dst) pe itne UDP
+    "dns_long_query": 60,         # qname length (tunneling suspect)
+    "dns_long_count": 10,         # itni long queries ho to alert
+    "dns_query_rate": 300,        # ek src ki total DNS queries
+    "dns_high_entropy": 3.8,      # label entropy (random looking subdomains)
+}
+
+BRUTE_SERVICES = {21: "FTP", 22: "SSH", 23: "Telnet", 445: "SMB", 3389: "RDP",
+                  5900: "VNC", 3306: "MySQL", 1433: "MSSQL"}
+SUSPICIOUS_PORTS = {4444: "Metasploit default", 1337: "Common backdoor", 31337: "Back Orifice",
+                    5555: "Android ADB / RAT", 6667: "IRC (botnet C2)", 9001: "Tor ORPort"}
+
+SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+
+def entropy(s: str) -> float:
+    if not s:
+        return 0.0
+    c = Counter(s)
+    n = len(s)
+    return -sum((v / n) * math.log2(v / n) for v in c.values())
+
+
+def alert(sev, atype, src, dst, desc, count=1, mitre=""):
+    return {"severity": sev, "type": atype, "src": src, "dst": dst,
+            "description": desc, "count": count, "mitre": mitre}
+
+
+# ----------------------------- Core analysis -----------------------------
+def analyze_pcap(path: str) -> dict:
+    total = total_bytes = 0
+    first_ts = last_ts = None
+    proto = Counter()
+    sent_bytes = Counter()
+    dst_ports = Counter()
+    per_second = Counter()
+
+    syn_ports = defaultdict(lambda: defaultdict(set))   # src -> dst -> {ports}
+    syn_hosts = defaultdict(lambda: defaultdict(set))   # src -> port -> {dsts}
+    syn_to_dst = Counter()                              # dst -> SYN count
+    synack_from = Counter()                             # dst(server) -> SYN-ACK count
+    syn_conn = Counter()                                # (src,dst,port) -> SYN count
+    odd_scan = defaultdict(Counter)                     # src -> {NULL/XMAS/FIN: n}
+    icmp_hosts = defaultdict(set)
+    icmp_count = Counter()
+    udp_count = Counter()
+    arp_map = defaultdict(set)                          # ip -> {mac}
+    dns_total = Counter()
+    dns_long = defaultdict(list)
+    dns_entropy_hits = Counter()
+    cleartext = []
+    sus_port_hits = Counter()                           # (src,dst,port)
+
+    with PcapReader(path) as reader:
+        for pkt in reader:
+            total += 1
+            plen = len(pkt)
+            total_bytes += plen
+            ts = float(pkt.time)
+            if first_ts is None:
+                first_ts = ts
+            last_ts = ts
+            per_second[int(ts)] += 1
+
+            # ---- ARP ----
+            if pkt.haslayer(ARP):
+                proto["ARP"] += 1
+                a = pkt[ARP]
+                if a.op == 2:  # is-at (reply)
+                    arp_map[a.psrc].add(a.hwsrc)
+                continue
+
+            if pkt.haslayer(IP):
+                src, dst = pkt[IP].src, pkt[IP].dst
+            elif pkt.haslayer(IPv6):
+                src, dst = pkt[IPv6].src, pkt[IPv6].dst
+            else:
+                proto["Other"] += 1
+                continue
+
+            sent_bytes[src] += plen
+
+            # ---- TCP ----
+            if pkt.haslayer(TCP):
+                proto["TCP"] += 1
+                t = pkt[TCP]
+                flags = int(t.flags)
+                dport = int(t.dport)
+                dst_ports[dport] += 1
+                syn = flags & 0x02
+                ack = flags & 0x10
+
+                if syn and not ack:
+                    syn_ports[src][dst].add(dport)
+                    syn_hosts[src][dport].add(dst)
+                    syn_to_dst[dst] += 1
+                    syn_conn[(src, dst, dport)] += 1
+                    if dport in SUSPICIOUS_PORTS:
+                        sus_port_hits[(src, dst, dport)] += 1
+                elif syn and ack:
+                    synack_from[src] += 1
+
+                if flags == 0:
+                    odd_scan[src]["NULL"] += 1
+                elif flags & 0x29 == 0x29:  # FIN+PSH+URG
+                    odd_scan[src]["XMAS"] += 1
+                elif flags == 0x01:
+                    odd_scan[src]["FIN"] += 1
+
+                # cleartext credentials
+                if pkt.haslayer(Raw):
+                    data = bytes(pkt[Raw].load)
+                    if dport == 21 and data[:5].upper() in (b"USER ", b"PASS "):
+                        cleartext.append(alert(
+                            "high", "Cleartext FTP credentials", src, dst,
+                            f"FTP {data[:4].decode(errors='ignore').strip()} command bheja gaya (unencrypted)",
+                            1, "T1552 / T1040"))
+                    elif dport in (80, 8080, 8000):
+                        low = data.lower()
+                        if b"authorization: basic" in low:
+                            cleartext.append(alert(
+                                "high", "HTTP Basic Auth (cleartext)", src, dst,
+                                "HTTP Basic Authorization header plain HTTP pe mila", 1, "T1040"))
+                        elif low.startswith(b"post ") and (b"password=" in low or b"passwd=" in low or b"pwd=" in low):
+                            cleartext.append(alert(
+                                "high", "Password in HTTP POST", src, dst,
+                                "Login form data plain HTTP pe bheja gaya", 1, "T1040"))
+                    elif dport == 23 and data[:1] != b"\xff":
+                        pass  # telnet payload - brute-force rule already covers
+
+            # ---- UDP / DNS ----
+            elif pkt.haslayer(UDP):
+                proto["UDP"] += 1
+                u = pkt[UDP]
+                dst_ports[int(u.dport)] += 1
+                udp_count[(src, dst)] += 1
+                if pkt.haslayer(DNS) and pkt.haslayer(DNSQR) and pkt[DNS].qr == 0:
+                    proto["DNS"] += 1
+                    dns_total[src] += 1
+                    try:
+                        q = pkt[DNSQR].qname.decode(errors="ignore").rstrip(".")
+                    except Exception:
+                        q = ""
+                    if len(q) >= CFG["dns_long_query"]:
+                        dns_long[src].append(q)
+                    first_label = q.split(".")[0]
+                    if len(first_label) >= 20 and entropy(first_label) >= CFG["dns_high_entropy"]:
+                        dns_entropy_hits[src] += 1
+
+            # ---- ICMP ----
+            elif pkt.haslayer(ICMP):
+                proto["ICMP"] += 1
+                if pkt[ICMP].type == 8:  # echo request
+                    icmp_hosts[src].add(dst)
+                    icmp_count[src] += 1
+            else:
+                proto["Other"] += 1
+
+    # ----------------------------- Build alerts -----------------------------
+    alerts = []
+
+    for src, dsts in syn_ports.items():
+        for dst, ports in dsts.items():
+            if len(ports) >= CFG["portscan_ports"]:
+                alerts.append(alert("high", "Port Scan", src, dst,
+                                    f"{src} ne {dst} ke {len(ports)} alag ports pe SYN bheje",
+                                    len(ports), "T1046 Network Service Discovery"))
+    for src, ports in syn_hosts.items():
+        for port, hosts in ports.items():
+            if len(hosts) >= CFG["hostscan_hosts"]:
+                alerts.append(alert("medium", "Host Sweep (TCP)", src, f"{len(hosts)} hosts",
+                                    f"{src} ne port {port} pe {len(hosts)} alag hosts probe kiye",
+                                    len(hosts), "T1046 Network Service Discovery"))
+
+    for dst, n in syn_to_dst.items():
+        if n >= CFG["syn_flood"]:
+            ratio = synack_from.get(dst, 0) / n
+            if ratio < CFG["syn_flood_ack_ratio"]:
+                alerts.append(alert("critical", "SYN Flood (DoS)", "multiple", dst,
+                                    f"{dst} pe {n} SYN aaye, SYN-ACK ratio sirf {ratio:.0%}",
+                                    n, "T1499 Endpoint DoS"))
+
+    for (src, dst, port), n in syn_conn.items():
+        if port in BRUTE_SERVICES and n >= CFG["bruteforce_attempts"]:
+            svc = BRUTE_SERVICES[port]
+            alerts.append(alert("high", f"Brute Force ({svc})", src, dst,
+                                f"{src} ne {dst}:{port} ({svc}) pe {n} connection attempts kiye",
+                                n, "T1110 Brute Force"))
+
+    for src, kinds in odd_scan.items():
+        for kind, n in kinds.items():
+            if n >= 5:
+                alerts.append(alert("medium", f"{kind} Scan", src, "-",
+                                    f"{src} se {n} {kind}-flag packets (stealth scan pattern)",
+                                    n, "T1046"))
+
+    for src, hosts in icmp_hosts.items():
+        if len(hosts) >= CFG["icmp_sweep_hosts"]:
+            alerts.append(alert("medium", "ICMP Ping Sweep", src, f"{len(hosts)} hosts",
+                                f"{src} ne {len(hosts)} alag hosts ko ping kiya",
+                                len(hosts), "T1018 Remote System Discovery"))
+    for src, n in icmp_count.items():
+        if n >= CFG["icmp_flood"]:
+            alerts.append(alert("high", "ICMP Flood", src, "-",
+                                f"{src} se {n} ICMP echo requests", n, "T1498 Network DoS"))
+
+    for (src, dst), n in udp_count.items():
+        if n >= CFG["udp_flood"]:
+            alerts.append(alert("high", "UDP Flood", src, dst,
+                                f"{src} -> {dst} {n} UDP packets", n, "T1498 Network DoS"))
+
+    for ip, macs in arp_map.items():
+        if len(macs) > 1:
+            alerts.append(alert("critical", "ARP Spoofing", ip, "-",
+                                f"IP {ip} ke liye {len(macs)} alag MAC addresses: {', '.join(sorted(macs))}",
+                                len(macs), "T1557.002 ARP Cache Poisoning"))
+
+    for src, qs in dns_long.items():
+        if len(qs) >= CFG["dns_long_count"]:
+            alerts.append(alert("high", "DNS Tunneling suspected", src, "DNS server",
+                                f"{len(qs)} bahut lambi DNS queries (e.g. {qs[0][:60]}...)",
+                                len(qs), "T1071.004 DNS"))
+    for src, n in dns_entropy_hits.items():
+        if n >= CFG["dns_long_count"]:
+            alerts.append(alert("medium", "DGA / Random DNS names", src, "DNS server",
+                                f"{n} random-looking (high entropy) subdomains",
+                                n, "T1568.002 DGA"))
+    for src, n in dns_total.items():
+        if n >= CFG["dns_query_rate"]:
+            alerts.append(alert("low", "High DNS volume", src, "DNS server",
+                                f"{src} ne {n} DNS queries bheji", n, "T1071.004"))
+
+    for (src, dst, port), n in sus_port_hits.items():
+        alerts.append(alert("medium", "Suspicious Port", src, dst,
+                            f"Port {port} ({SUSPICIOUS_PORTS[port]}) pe {n} connection attempt(s)",
+                            n, "T1571 Non-Standard Port"))
+
+    # cleartext alerts: duplicate hata ke group karo
+    grouped = {}
+    for a in cleartext:
+        k = (a["type"], a["src"], a["dst"])
+        if k in grouped:
+            grouped[k]["count"] += 1
+        else:
+            grouped[k] = a
+    alerts.extend(grouped.values())
+
+    alerts.sort(key=lambda a: (SEV_ORDER[a["severity"]], -a["count"]))
+
+    # ----------------------------- Summary -----------------------------
+    duration = (last_ts - first_ts) if first_ts is not None else 0
+    if per_second:
+        start = min(per_second)
+        span = max(per_second) - start + 1
+        step = max(1, math.ceil(span / 60))
+        bins = Counter()
+        for sec, n in per_second.items():
+            bins[(sec - start) // step] += n
+        timeline = [{"t": i * step, "packets": bins.get(i, 0)}
+                    for i in range(math.ceil(span / step))]
+    else:
+        timeline = []
+
+    sev_count = Counter(a["severity"] for a in alerts)
+    return {
+        "summary": {
+            "total_packets": total,
+            "total_bytes": total_bytes,
+            "duration_sec": round(duration, 2),
+            "unique_sources": len(sent_bytes),
+            "total_alerts": len(alerts),
+            "severity": {k: sev_count.get(k, 0) for k in SEV_ORDER},
+            "verdict": ("MALICIOUS activity detected" if sev_count["critical"] or sev_count["high"]
+                        else "SUSPICIOUS activity" if alerts else "No threats detected"),
+        },
+        "protocols": dict(proto.most_common()),
+        "top_talkers": [{"ip": ip, "bytes": b} for ip, b in sent_bytes.most_common(10)],
+        "top_ports": [{"port": p, "packets": n} for p, n in dst_ports.most_common(10)],
+        "timeline": timeline,
+        "alerts": alerts,
+    }
+
+
+# ----------------------------- Routes -----------------------------
+@app.route("/")
+def dashboard():  # naam 'dashboard' hi rakho, HTML me url_for('dashboard') use hua hai
+    return render_template("dashboard.html")
+
+
+@app.route("/analyze", methods=["POST"])
+def analyze():
+    f = request.files.get("pcap") or request.files.get("file")
+    if not f or not f.filename:
+        return jsonify({"error": "Koi file nahi mili. Form field ka naam 'pcap' rakho."}), 400
+
+    ext = os.path.splitext(f.filename)[1].lower()
+    if ext not in ALLOWED_EXT:
+        return jsonify({"error": "Sirf .pcap / .pcapng / .cap files allowed hain."}), 400
+
+    fd, tmp_path = tempfile.mkstemp(suffix=ext)
+    os.close(fd)
+    try:
+        f.save(tmp_path)
+        result = analyze_pcap(tmp_path)
+        result["filename"] = f.filename
+        return jsonify(result)
+    except Exception as e:  # corrupt / unsupported capture
+        return jsonify({"error": f"PCAP parse nahi ho paya: {e}"}), 422
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)  # kuch bhi save nahi rehta
+
+
+@app.errorhandler(413)
+def too_large(_):
+    return jsonify({"error": "File 200 MB se badi hai."}), 413
+
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=5000, debug=True)

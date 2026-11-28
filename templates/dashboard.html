@@ -1,0 +1,339 @@
+
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <meta name="description" content="PCAP-based network intrusion detection dashboard for analyzing uploaded packet capture files.">
+
+    <title>NIDS Dashboard</title>
+
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+    <script src="{{ url_for('static', filename='script.js') }}" defer></script>
+</head>
+
+<body>
+
+    <div class="dashboard">
+
+        <!-- SIDEBAR -->
+        <aside class="sidebar" aria-label="Main navigation">
+
+            <a class="brand" href="{{ url_for('dashboard') }}">
+                <span class="brand__icon" aria-hidden="true">N</span>
+                <span class="brand__name">NIDS</span>
+            </a>
+
+            <nav class="sidebar__nav" aria-label="Main menu">
+
+                <a class="nav-link nav-link--active"
+                   href="{{ url_for('dashboard') }}"
+                   aria-current="page">
+
+                    <span class="nav-link__icon" aria-hidden="true">◫</span>
+                    <span>Dashboard</span>
+                </a>
+
+                <a class="nav-link" href="#">
+                    <span class="nav-link__icon" aria-hidden="true">⇧</span>
+                    <span>PCAP Analysis</span>
+                </a>
+
+                <a class="nav-link" href="#">
+                    <span class="nav-link__icon" aria-hidden="true">▤</span>
+                    <span>Reports</span>
+                </a>
+
+                <a class="nav-link" href="#">
+                    <span class="nav-link__icon" aria-hidden="true">◷</span>
+                    <span>History</span>
+                </a>
+
+                <a class="nav-link" href="#">
+                    <span class="nav-link__icon" aria-hidden="true">⚙</span>
+                    <span>Settings</span>
+                </a>
+
+            </nav>
+
+            <div class="sidebar__footer">
+                <p class="sidebar__note">PCAP analysis workspace</p>
+                <span class="demo-badge">Demo data</span>
+            </div>
+
+        </aside>
+
+
+        <!-- MAIN CONTENT -->
+        <main class="main-content">
+
+            <!-- TOPBAR -->
+            <header class="topbar">
+
+                <div class="topbar__heading">
+                    <p class="eyebrow">Network security</p>
+                    <h1>NIDS Dashboard</h1>
+                </div>
+
+                <div class="topbar__status" aria-label="System and analysis status">
+
+                    <div class="status-item">
+                        <span class="status-indicator status-indicator--ready"
+                              aria-hidden="true"></span>
+                        <span>System ready</span>
+                    </div>
+
+                    <div class="status-item">
+                        <span class="status-indicator status-indicator--idle"
+                              aria-hidden="true"></span>
+                        <span id="analysis-status">No analysis running</span>
+                    </div>
+
+                </div>
+
+            </header>
+
+
+            <!-- DASHBOARD INTRO -->
+            <section class="dashboard-intro" aria-labelledby="welcome-title">
+
+                <div>
+                    <h2 id="welcome-title">Analysis overview</h2>
+                    <p>Review results from uploaded packet capture files.</p>
+                </div>
+
+                <a class="button button--primary" href="#" id="upload-pcap-button">
+                    Upload PCAP
+                </a>
+
+            </section>
+
+
+            <!-- SUMMARY CARDS -->
+            <section class="summary-grid" aria-label="Analysis summary">
+
+                <article class="summary-card">
+                    <p class="summary-card__label">Total Traffic</p>
+                    <p class="summary-card__value" id="total-traffic">—</p>
+                    <p class="summary-card__caption">Across analyzed files</p>
+                </article>
+
+                <article class="summary-card">
+                    <p class="summary-card__label">Total Packets</p>
+                    <p class="summary-card__value" id="total-packets">—</p>
+                    <p class="summary-card__caption">Packets processed</p>
+                </article>
+
+                <article class="summary-card summary-card--accent">
+                    <p class="summary-card__label">Threats Detected</p>
+                    <p class="summary-card__value" id="threats-detected">—</p>
+                    <p class="summary-card__caption">In the selected analysis</p>
+                </article>
+
+                <article class="summary-card">
+                    <p class="summary-card__label">Active Connections</p>
+                    <p class="summary-card__value" id="active-connections">—</p>
+                    <p class="summary-card__caption">Observed in analyzed traffic</p>
+                </article>
+
+            </section>
+
+
+            <!-- CHARTS SECTION -->
+            <section class="chart-grid" aria-label="Traffic and attack summaries">
+
+                <!-- NETWORK TRAFFIC -->
+                <article class="panel traffic-panel">
+
+                    <div class="panel__header">
+                        <div>
+                            <h2>Network Traffic Overview</h2>
+                            <p>Packet volume over the selected capture</p>
+                        </div>
+
+                        <span class="panel__tag" id="traffic-file-label">
+                            Demo data
+                        </span>
+                    </div>
+
+                    <div class="chart-area"
+                         id="traffic-chart"
+                         role="img"
+                         aria-label="Network traffic chart will appear here after a PCAP file is analyzed.">
+
+                        <p class="empty-state">
+                            Analyze a PCAP file to view traffic data.
+                        </p>
+
+                    </div>
+
+                    <div class="chart-legend" aria-label="Traffic categories">
+
+                        <span class="legend-item">
+                            <span class="legend-dot legend-dot--normal"></span>
+                            Normal
+                        </span>
+
+                        <span class="legend-item">
+                            <span class="legend-dot legend-dot--suspicious"></span>
+                            Suspicious
+                        </span>
+
+                    </div>
+
+                </article>
+
+
+                <!-- ATTACK TYPES -->
+                <article class="panel attack-panel">
+
+                    <div class="panel__header">
+                        <div>
+                            <h2>Attack Types</h2>
+                            <p>Detections by category</p>
+                        </div>
+                    </div>
+
+                    <div class="donut-chart"
+                         id="attack-types-chart"
+                         role="img"
+                         aria-label="Attack type chart will appear here after a PCAP file is analyzed.">
+
+                        <p class="empty-state">No analysis selected.</p>
+
+                    </div>
+
+                    <ul class="attack-legend" aria-label="Attack type counts">
+
+                        <li>
+                            <span class="legend-dot legend-dot--port-scan"></span>
+                            <span>Port Scan</span>
+                            <strong id="port-scan-count">—</strong>
+                        </li>
+
+                        <li>
+                            <span class="legend-dot legend-dot--ddos"></span>
+                            <span>DDoS</span>
+                            <strong id="ddos-count">—</strong>
+                        </li>
+
+                        <li>
+                            <span class="legend-dot legend-dot--malware"></span>
+                            <span>Malware C2</span>
+                            <strong id="malware-c2-count">—</strong>
+                        </li>
+
+                    </ul>
+
+                </article>
+
+            </section>
+
+
+            <!-- DETAILED RESULTS -->
+            <section class="data-grid" aria-label="Detailed analysis results">
+
+                <!-- RECENT ALERTS -->
+                <article class="panel alerts-panel">
+
+                    <div class="panel__header">
+                        <div>
+                            <h2>Recent Alerts</h2>
+                            <p>Findings from the selected PCAP analysis</p>
+                        </div>
+
+                        <a class="text-link" href="#">
+                            View reports
+                        </a>
+                    </div>
+
+                    <div class="table-wrapper">
+
+                        <table id="recent-alerts-table">
+
+                            <thead>
+                                <tr>
+                                    <th scope="col">Time</th>
+                                    <th scope="col">Attack Type</th>
+                                    <th scope="col">Source IP</th>
+                                    <th scope="col">Destination IP</th>
+                                    <th scope="col">Detection Details</th>
+                                </tr>
+                            </thead>
+
+                            <tbody id="recent-alerts-body">
+
+                                <tr class="empty-row">
+                                    <td colspan="5">
+                                        No alerts to display. Analyze a PCAP file to see detections.
+                                    </td>
+                                </tr>
+
+                            </tbody>
+
+                        </table>
+
+                    </div>
+
+                </article>
+
+
+                <!-- TOP TALKERS -->
+                <article class="panel talkers-panel">
+
+                    <div class="panel__header">
+                        <div>
+                            <h2>Top Talkers</h2>
+                            <p>Highest traffic volume by IP</p>
+                        </div>
+                    </div>
+
+                    <div class="table-wrapper">
+
+                        <table id="top-talkers-table">
+
+                            <thead>
+                                <tr>
+                                    <th scope="col">IP Address</th>
+                                    <th scope="col">Traffic Volume</th>
+                                </tr>
+                            </thead>
+
+                            <tbody id="top-talkers-body">
+
+                                <tr class="empty-row">
+                                    <td colspan="2">
+                                        No traffic data. Analyze a PCAP file to see top talkers.
+                                    </td>
+                                </tr>
+
+                            </tbody>
+
+                        </table>
+
+                    </div>
+
+                </article>
+
+            </section>
+
+
+            <!-- FOOTER -->
+            <footer class="main-footer">
+
+                <p>Results are generated from uploaded PCAP files.</p>
+
+                <p id="last-analysis-time">
+                    No PCAP analysis selected
+                </p>
+
+            </footer>
+
+        </main>
+
+    </div>
+
+</body>
+</html>
