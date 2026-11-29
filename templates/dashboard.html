@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en">
 
@@ -93,6 +94,16 @@
                 </div>
 
             </header>
+
+
+            <!-- ERROR BANNER (filled by script.js when an upload or analysis fails) -->
+            <div class="error-banner" id="error-banner" role="alert" hidden>
+                <p class="error-banner__text">
+                    <strong>Analysis failed.</strong>
+                    <span id="error-message"></span>
+                </p>
+                <button type="button" class="error-banner__close" id="error-close" aria-label="Dismiss error">&times;</button>
+            </div>
 
 
             <!-- DASHBOARD INTRO -->

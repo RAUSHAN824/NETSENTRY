@@ -388,10 +388,63 @@ document.addEventListener("DOMContentLoaded", () => {
     setStatus(`Analysis complete — ${s.verdict}`);
   };
 
+  // ------------------------------------------------------- loading and errors
+  const errorBanner = document.getElementById("error-banner");
+  const errorMessage = document.getElementById("error-message");
+  const errorClose = document.getElementById("error-close");
+  const statusDot = analysisStatus ? analysisStatus.previousElementSibling : null;
+  const uploadLabel = uploadButton ? uploadButton.textContent.trim() : "Upload PCAP";
+  let busy = false;
+
+  // Status dot next to the status text: idle | busy | ready | error
+  const setDot = (state) => {
+    if (!statusDot || !statusDot.classList.contains("status-indicator")) return;
+    ["idle", "busy", "ready", "error"].forEach((name) =>
+      statusDot.classList.remove(`status-indicator--${name}`)
+    );
+    statusDot.classList.add(`status-indicator--${state}`);
+  };
+
+  const showError = (message) => {
+    if (!errorBanner || !errorMessage) return;
+    errorMessage.textContent = message;
+    errorBanner.hidden = false;
+  };
+
+  const hideError = () => {
+    if (errorBanner) errorBanner.hidden = true;
+  };
+
+  if (errorClose) errorClose.addEventListener("click", hideError);
+
+  // While busy: button shows a spinner and cannot be used again, the picker is locked.
+  const setBusy = (on) => {
+    busy = on;
+    pcapInput.disabled = on;
+
+    if (uploadButton) {
+      uploadButton.classList.toggle("button--loading", on);
+      uploadButton.setAttribute("aria-disabled", String(on));
+      if (on) uploadButton.setAttribute("aria-busy", "true");
+      else uploadButton.removeAttribute("aria-busy");
+      uploadButton.textContent = on ? "Analyzing…" : uploadLabel;
+    }
+  };
+
+  // A network failure is not the user's fault: say what to check.
+  const friendlyError = (error) =>
+    error && error.name === "TypeError"
+      ? "Could not reach the server. Check that the Flask app is running and try again."
+      : (error && error.message) || "Something went wrong.";
+
   // ------------------------------------------------------------ file upload
   const analyzeFile = async (file) => {
-    setStatus(`Analyzing ${file.name}...`);
-    if (uploadButton) uploadButton.setAttribute("aria-busy", "true");
+    if (busy) return;
+
+    hideError();
+    setBusy(true);
+    setDot("busy");
+    setStatus(`Analyzing ${file.name} (${fmtBytes(file.size)})...`);
 
     const formData = new FormData();
     formData.append("pcap", file);
@@ -409,14 +462,14 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!response.ok) throw new Error(data.error || "Analysis failed");
 
       renderResults(data);
+      setDot("ready");
     } catch (error) {
+      // Keep the previous results on screen; only the status and banner change.
       setStatus("Analysis failed");
-      if (recentAlertsBody) {
-        recentAlertsBody.innerHTML = "";
-        ensureTableEmptyState(recentAlertsBody, `Error: ${error.message}`, 5);
-      }
+      setDot("error");
+      showError(friendlyError(error));
     } finally {
-      if (uploadButton) uploadButton.removeAttribute("aria-busy");
+      setBusy(false);
     }
   };
 
@@ -426,7 +479,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const isSupported = /\.(pcap|pcapng|cap)$/i.test(file.name);
     if (!isSupported) {
-      setStatus("Unsupported file type. Select a .pcap or .pcapng file.");
+      showError("Unsupported file type. Select a .pcap, .pcapng or .cap file.");
       pcapInput.value = "";
       return;
     }
@@ -439,6 +492,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (uploadButton) {
     uploadButton.addEventListener("click", (event) => {
       event.preventDefault();
+      if (busy) return;
       pcapInput.click();
     });
   }
