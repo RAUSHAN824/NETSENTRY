@@ -1,8 +1,8 @@
 """
 NIDS - PCAP based Network Intrusion Detection (Flask)
 
-- Koi database nahi: PCAP upload hota hai, analyze hota hai, result JSON me aata hai,
-  aur temp file turant delete ho jati hai.
+- No database: a PCAP is uploaded and analysed, the result comes back as JSON,
+  and the temp file is deleted immediately.
 - Run:  pip install flask scapy   ->   python app.py   ->   http://127.0.0.1:5000/
 """
 
@@ -15,25 +15,25 @@ from collections import Counter, defaultdict
 from flask import Flask, jsonify, render_template, request
 from scapy.all import ARP, DNS, DNSQR, ICMP, IP, TCP, UDP, IPv6, PcapReader, Raw
 
-app = Flask(__name__)  # templates/ aur static/ is file ke folder se auto-detect hote hain
+app = Flask(__name__)  # templates/ and static/ are auto-detected from this file's folder
 app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024  # 200 MB upload limit
 ALLOWED_EXT = {".pcap", ".pcapng", ".cap"}
-APP_VERSION = "nids-app v4 (supports modified-tcpdump pcap)"  # /health pe dikhta hai
+APP_VERSION = "nids-app v4 (supports modified-tcpdump pcap)"  # shown on /health
 
 # ----------------------------- Detection thresholds -----------------------------
 CFG = {
-    "portscan_ports": 20,         # ek src se ek dst ke itne alag ports pe SYN -> port scan
-    "hostscan_hosts": 15,         # ek src ek hi port pe itne alag hosts -> host sweep
-    "syn_flood": 200,             # ek dst pe itne SYN packets
-    "syn_flood_ack_ratio": 0.2,   # SYN-ACK / SYN is se kam ho to flood
-    "bruteforce_attempts": 15,    # ek (src,dst,service) pe itne naye connections
-    "icmp_sweep_hosts": 10,       # ek src itne alag hosts ko ping kare
-    "icmp_flood": 200,            # ek src se itne ICMP echo
-    "udp_flood": 500,             # ek (src,dst) pe itne UDP
-    "dns_long_query": 60,         # qname length (tunneling suspect)
-    "dns_long_count": 10,         # itni long queries ho to alert
-    "dns_query_rate": 300,        # ek src ki total DNS queries
-    "dns_high_entropy": 3.8,      # label entropy (random looking subdomains)
+    "portscan_ports": 20,         # SYN packets from one source to this many different ports on one target -> port scan
+    "hostscan_hosts": 15,         # one source probing the same port on this many different hosts -> host sweep
+    "syn_flood": 200,             # this many SYN packets to one destination
+    "syn_flood_ack_ratio": 0.2,   # flood if SYN-ACK / SYN is below this
+    "bruteforce_attempts": 15,    # this many new connections to one (src, dst, service)
+    "icmp_sweep_hosts": 10,       # one source pings this many different hosts
+    "icmp_flood": 200,            # this many ICMP echo requests from one source
+    "udp_flood": 500,             # this many UDP packets for one (src, dst)
+    "dns_long_query": 60,         # query name length (tunnelling suspect)
+    "dns_long_count": 10,         # alert when this many long queries are seen
+    "dns_query_rate": 300,        # total DNS queries from one source
+    "dns_high_entropy": 3.8,      # label entropy (random-looking subdomains)
 }
 
 BRUTE_SERVICES = {21: "FTP", 22: "SSH", 23: "Telnet", 445: "SMB", 3389: "RDP",
@@ -144,18 +144,18 @@ def analyze_pcap(path: str) -> dict:
                     if dport == 21 and data[:5].upper() in (b"USER ", b"PASS "):
                         cleartext.append(alert(
                             "high", "Cleartext FTP credentials", src, dst,
-                            f"FTP {data[:4].decode(errors='ignore').strip()} command bheja gaya (unencrypted)",
+                            f"FTP {data[:4].decode(errors='ignore').strip()} command sent in cleartext (unencrypted)",
                             1, "T1552 / T1040"))
                     elif dport in (80, 8080, 8000):
                         low = data.lower()
                         if b"authorization: basic" in low:
                             cleartext.append(alert(
                                 "high", "HTTP Basic Auth (cleartext)", src, dst,
-                                "HTTP Basic Authorization header plain HTTP pe mila", 1, "T1040"))
+                                "HTTP Basic Authorization header found over plain HTTP", 1, "T1040"))
                         elif low.startswith(b"post ") and (b"password=" in low or b"passwd=" in low or b"pwd=" in low):
                             cleartext.append(alert(
                                 "high", "Password in HTTP POST", src, dst,
-                                "Login form data plain HTTP pe bheja gaya", 1, "T1040"))
+                                "Login form data sent over plain HTTP", 1, "T1040"))
                     elif dport == 23 and data[:1] != b"\xff":
                         pass  # telnet payload - brute-force rule already covers
 
@@ -194,13 +194,13 @@ def analyze_pcap(path: str) -> dict:
         for dst, ports in dsts.items():
             if len(ports) >= CFG["portscan_ports"]:
                 alerts.append(alert("high", "Port Scan", src, dst,
-                                    f"{src} ne {dst} ke {len(ports)} alag ports pe SYN bheje",
+                                    f"{src} sent SYN packets to {len(ports)} different ports on {dst}",
                                     len(ports), "T1046 Network Service Discovery"))
     for src, ports in syn_hosts.items():
         for port, hosts in ports.items():
             if len(hosts) >= CFG["hostscan_hosts"]:
                 alerts.append(alert("medium", "Host Sweep (TCP)", src, f"{len(hosts)} hosts",
-                                    f"{src} ne port {port} pe {len(hosts)} alag hosts probe kiye",
+                                    f"{src} probed {len(hosts)} different hosts on port {port}",
                                     len(hosts), "T1046 Network Service Discovery"))
 
     for dst, n in syn_to_dst.items():
@@ -208,48 +208,48 @@ def analyze_pcap(path: str) -> dict:
             ratio = synack_from.get(dst, 0) / n
             if ratio < CFG["syn_flood_ack_ratio"]:
                 alerts.append(alert("critical", "SYN Flood (DoS)", "multiple", dst,
-                                    f"{dst} pe {n} SYN aaye, SYN-ACK ratio sirf {ratio:.0%}",
+                                    f"{dst} received {n} SYN packets, SYN-ACK ratio only {ratio:.0%}",
                                     n, "T1499 Endpoint DoS"))
 
     for (src, dst, port), n in syn_conn.items():
         if port in BRUTE_SERVICES and n >= CFG["bruteforce_attempts"]:
             svc = BRUTE_SERVICES[port]
             alerts.append(alert("high", f"Brute Force ({svc})", src, dst,
-                                f"{src} ne {dst}:{port} ({svc}) pe {n} connection attempts kiye",
+                                f"{src} made {n} connection attempts to {dst}:{port} ({svc})",
                                 n, "T1110 Brute Force"))
 
     for src, kinds in odd_scan.items():
         for kind, n in kinds.items():
             if n >= 5:
                 alerts.append(alert("medium", f"{kind} Scan", src, "-",
-                                    f"{src} se {n} {kind}-flag packets (stealth scan pattern)",
+                                    f"{n} {kind}-flag packets from {src} (stealth scan pattern)",
                                     n, "T1046"))
 
     for src, hosts in icmp_hosts.items():
         if len(hosts) >= CFG["icmp_sweep_hosts"]:
             alerts.append(alert("medium", "ICMP Ping Sweep", src, f"{len(hosts)} hosts",
-                                f"{src} ne {len(hosts)} alag hosts ko ping kiya",
+                                f"{src} pinged {len(hosts)} different hosts",
                                 len(hosts), "T1018 Remote System Discovery"))
     for src, n in icmp_count.items():
         if n >= CFG["icmp_flood"]:
             alerts.append(alert("high", "ICMP Flood", src, "-",
-                                f"{src} se {n} ICMP echo requests", n, "T1498 Network DoS"))
+                                f"{n} ICMP echo requests from {src}", n, "T1498 Network DoS"))
 
     for (src, dst), n in udp_count.items():
         if n >= CFG["udp_flood"]:
             alerts.append(alert("high", "UDP Flood", src, dst,
-                                f"{src} -> {dst} {n} UDP packets", n, "T1498 Network DoS"))
+                                f"{n} UDP packets from {src} to {dst}", n, "T1498 Network DoS"))
 
     for ip, macs in arp_map.items():
         if len(macs) > 1:
             alerts.append(alert("critical", "ARP Spoofing", ip, "-",
-                                f"IP {ip} ke liye {len(macs)} alag MAC addresses: {', '.join(sorted(macs))}",
+                                f"IP {ip} is claimed by {len(macs)} different MAC addresses: {', '.join(sorted(macs))}",
                                 len(macs), "T1557.002 ARP Cache Poisoning"))
 
     for src, qs in dns_long.items():
         if len(qs) >= CFG["dns_long_count"]:
             alerts.append(alert("high", "DNS Tunneling suspected", src, "DNS server",
-                                f"{len(qs)} bahut lambi DNS queries (e.g. {qs[0][:60]}...)",
+                                f"{len(qs)} very long DNS queries (e.g. {qs[0][:60]}...)",
                                 len(qs), "T1071.004 DNS"))
     for src, n in dns_entropy_hits.items():
         if n >= CFG["dns_long_count"]:
@@ -259,14 +259,14 @@ def analyze_pcap(path: str) -> dict:
     for src, n in dns_total.items():
         if n >= CFG["dns_query_rate"]:
             alerts.append(alert("low", "High DNS volume", src, "DNS server",
-                                f"{src} ne {n} DNS queries bheji", n, "T1071.004"))
+                                f"{src} sent {n} DNS queries", n, "T1071.004"))
 
     for (src, dst, port), n in sus_port_hits.items():
         alerts.append(alert("medium", "Suspicious Port", src, dst,
-                            f"Port {port} ({SUSPICIOUS_PORTS[port]}) pe {n} connection attempt(s)",
+                            f"{n} connection attempt(s) to port {port} ({SUSPICIOUS_PORTS[port]})",
                             n, "T1571 Non-Standard Port"))
 
-    # cleartext alerts: duplicate hata ke group karo
+    # cleartext alerts: remove duplicates and group them
     grouped = {}
     for a in cleartext:
         k = (a["type"], a["src"], a["dst"])
@@ -313,9 +313,9 @@ def analyze_pcap(path: str) -> dict:
 
 
 # ----------------------------- Helpers -----------------------------
-# tcpdump ka "modified/extended" PCAP (magic a1b2cd34) Wireshark padh leta hai, Scapy nahi.
-# Har record header me 8 extra bytes (ifindex, protocol, pkt_type, pad) hote hain.
-# Yahan hum use standard PCAP me convert kar dete hain.
+# tcpdump's "modified/extended" PCAP (magic a1b2cd34) is readable by Wireshark but not by Scapy.
+# Each record header has 8 extra bytes (ifindex, protocol, pkt_type, pad).
+# Here we convert it to a standard PCAP.
 KUZNETSOV_MAGICS = {b"\x34\xcd\xb2\xa1": "<", b"\xa1\xb2\xcd\x34": ">"}
 
 
@@ -337,10 +337,10 @@ def convert_modified_pcap(src_path: str, dst_path: str, endian: str) -> None:
 
 
 def check_capture_header(path: str):
-    """Magic bytes dekh ke batata hai ki file asli PCAP/PCAPNG hai ya nahi."""
+    """Checks the magic bytes to tell whether the file is a real PCAP/PCAPNG."""
     size = os.path.getsize(path)
     if size == 0:
-        return "File empty hai (0 bytes). Upload poora nahi hua ya capture khali tha."
+        return "The file is empty (0 bytes). The upload may be incomplete or the capture was empty."
     with open(path, "rb") as fh:
         head = fh.read(8)
     ok = (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x4d\x3c\xb2\xa1",
@@ -348,18 +348,18 @@ def check_capture_header(path: str):
     if head[:4] in ok:
         return None
     if head[:2] == b"\x1f\x8b":
-        return "Ye .gz compressed file hai. Pehle unzip/extract karke asli .pcap upload karo."
+        return "This is a .gz compressed file. Extract it first and upload the actual .pcap."
     if head[:4] == b"PK\x03\x04":
-        return "Ye .zip file hai. Pehle extract karke asli .pcap upload karo."
+        return "This is a .zip file. Extract it first and upload the actual .pcap."
     if head[:1] in (b"<", b"{") or head[:5].lower() in (b"<!doc", b"<html"):
-        return "Ye text/HTML file hai (shayad download page save ho gaya). Asli .pcap download karo."
-    return ("Ye valid PCAP/PCAPNG nahi hai (header galat). File ka extension sirf rename kiya gaya "
-            "ho ya capture corrupt ho sakta hai. Wireshark me kholke 'Save As' -> pcap karke dekho.")
+        return "This is a text/HTML file (a download page may have been saved by mistake). Download the actual .pcap."
+    return ("This is not a valid PCAP/PCAPNG file (bad header). The extension may have been renamed "
+            "or the capture may be corrupt. Open it in Wireshark and use 'Save As' -> pcap.")
 
 
 # ----------------------------- Routes -----------------------------
 @app.route("/")
-def dashboard():  # naam 'dashboard' hi rakho, HTML me url_for('dashboard') use hua hai
+def dashboard():  # keep the name 'dashboard': the HTML uses url_for('dashboard')
     return render_template("dashboard.html")
 
 
@@ -372,11 +372,11 @@ def health():
 def analyze():
     f = request.files.get("pcap") or request.files.get("file")
     if not f or not f.filename:
-        return jsonify({"error": "Koi file nahi mili. Form field ka naam 'pcap' rakho."}), 400
+        return jsonify({"error": "No file received. Name the form field 'pcap'."}), 400
 
     ext = os.path.splitext(f.filename)[1].lower()
     if ext not in ALLOWED_EXT:
-        return jsonify({"error": "Sirf .pcap / .pcapng / .cap files allowed hain."}), 400
+        return jsonify({"error": "Only .pcap / .pcapng / .cap files are allowed."}), 400
 
     fd, tmp_path = tempfile.mkstemp(suffix=ext)
     os.close(fd)
@@ -402,15 +402,15 @@ def analyze():
         result["filename"] = f.filename
         return jsonify(result)
     except Exception as e:  # corrupt / unsupported capture
-        return jsonify({"error": f"PCAP parse nahi ho paya: {e}"}), 422
+        return jsonify({"error": f"Could not parse the PCAP: {e}"}), 422
     finally:
         if os.path.exists(tmp_path):
-            os.remove(tmp_path)  # kuch bhi save nahi rehta
+            os.remove(tmp_path)  # nothing is kept on the server
 
 
 @app.errorhandler(413)
 def too_large(_):
-    return jsonify({"error": "File 200 MB se badi hai."}), 413
+    return jsonify({"error": "The file is larger than 200 MB."}), 413
 
 
 if __name__ == "__main__":
