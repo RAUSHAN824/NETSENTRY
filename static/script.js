@@ -7,6 +7,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const recentAlertsBody = document.getElementById("recent-alerts-body");
   const topTalkersBody = document.getElementById("top-talkers-body");
 
+  const verdictBanner = document.getElementById("verdict-banner");
   const uploadButton = document.getElementById("upload-pcap-button");
 
   // Use an existing file input if the page has one, otherwise create a hidden one.
@@ -339,6 +340,31 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   };
 
+  // Big banner: overall verdict + how many alerts of each severity.
+  const renderVerdict = (data) => {
+    if (!verdictBanner) return;
+
+    const s = data.summary;
+    const sev = s.severity || {};
+    const serious = (sev.critical || 0) + (sev.high || 0);
+    const level = serious > 0 ? "bad" : s.total_alerts > 0 ? "warn" : "ok";
+
+    verdictBanner.className = `verdict verdict--${level}`;
+    verdictBanner.hidden = false;
+
+    document.getElementById("verdict-text").textContent = s.verdict;
+    document.getElementById("verdict-sub").textContent = s.total_alerts
+      ? `${s.total_alerts} alert(s) found in ${data.filename}`
+      : `No alerts found in ${data.filename}`;
+
+    ["critical", "high", "medium", "low"].forEach((key) => {
+      const count = document.getElementById(`sev-${key}`);
+      if (!count) return;
+      count.textContent = String(sev[key] || 0);
+      count.parentElement.classList.toggle("is-zero", !sev[key]);
+    });
+  };
+
   const renderResults = (data) => {
     const s = data.summary;
 
@@ -347,6 +373,7 @@ document.addEventListener("DOMContentLoaded", () => {
     setStat("Threats Detected", String(s.total_alerts));
     setStat("Active Connections", String(s.unique_sources));
 
+    renderVerdict(data);
     renderTraffic(data.timeline);
     renderAttackTypes(data.alerts);
     renderAlerts(data.alerts);

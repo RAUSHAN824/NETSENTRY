@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 
@@ -107,6 +106,25 @@
                 <a class="button button--primary" href="#" id="upload-pcap-button">
                     Upload PCAP
                 </a>
+
+            </section>
+
+
+            <!-- VERDICT BANNER (filled by script.js after an analysis) -->
+            <section class="verdict" id="verdict-banner" aria-live="polite" hidden>
+
+                <div class="verdict__main">
+                    <p class="verdict__label">Verdict</p>
+                    <p class="verdict__text" id="verdict-text"></p>
+                    <p class="verdict__sub" id="verdict-sub"></p>
+                </div>
+
+                <ul class="verdict__counts" aria-label="Alerts by severity">
+                    <li class="sev-pill sev-pill--critical"><strong id="sev-critical">0</strong> Critical</li>
+                    <li class="sev-pill sev-pill--high"><strong id="sev-high">0</strong> High</li>
+                    <li class="sev-pill sev-pill--medium"><strong id="sev-medium">0</strong> Medium</li>
+                    <li class="sev-pill sev-pill--low"><strong id="sev-low">0</strong> Low</li>
+                </ul>
 
             </section>
 
