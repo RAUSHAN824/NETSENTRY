@@ -160,31 +160,6 @@ document.addEventListener("DOMContentLoaded", () => {
     target.textContent = value;
   };
 
-  // Legend rows (Port Scan / DDoS / Malware C2) show a count instead of a dash.
-  const setLegendCount = (label, count) => {
-    let target = document.querySelector(`[data-nids-legend="${label}"]`);
-
-    if (!target) {
-      const labelEl = findByText(label);
-      if (!labelEl) return;
-
-      let row = labelEl.parentElement;
-      for (let i = 0; i < 3 && row; i++, row = row.parentElement) {
-        target = [...row.querySelectorAll("*")].find(
-          (e) =>
-            e !== labelEl &&
-            e.children.length === 0 &&
-            /^([—–-]|\d+)$/.test(e.textContent.trim())
-        );
-        if (target) break;
-      }
-      if (!target) return;
-      target.dataset.nidsLegend = label;
-    }
-
-    target.textContent = String(count);
-  };
-
   // ------------------------------------------------------------- renderers
   const hideEmptyState = (container) => {
     const emptyState = container.querySelector(".empty-state");
@@ -236,42 +211,78 @@ document.addEventListener("DOMContentLoaded", () => {
       </svg>`;
   };
 
-  const categoryOf = (type) => {
-    if (/scan|sweep/i.test(type)) return "Port Scan";
-    if (/flood|dos/i.test(type)) return "DDoS";
-    if (/suspicious port|dns tunnel|dga/i.test(type)) return "Malware C2";
-    return "Other";
+  // ---- Attack types chart: groups come from the alerts themselves ----
+  const PALETTE = ["#3b82f6", "#14b8a6", "#f59e0b", "#ef4444", "#a855f7", "#ec4899"];
+  const OTHER_COLOR = "#94a3b8";
+  const MAX_NAMED = 6; // show the 6 biggest types, group the rest as "Other"
+
+  // "Brute Force (SSH)" -> "Brute Force", so related alerts count together.
+  const baseType = (type) =>
+    String(type || "Unknown").replace(/\s*\(.*?\)\s*/g, " ").trim();
+
+  const groupAlerts = (alerts) => {
+    const counts = new Map();
+    alerts.forEach((a) => {
+      const name = baseType(a.type);
+      counts.set(name, (counts.get(name) || 0) + 1);
+    });
+
+    const sorted = [...counts.entries()].sort((x, y) => y[1] - x[1]);
+    const groups = sorted
+      .slice(0, MAX_NAMED)
+      .map(([name, n], i) => ({ name, n, color: PALETTE[i] }));
+
+    const rest = sorted.slice(MAX_NAMED).reduce((sum, [, n]) => sum + n, 0);
+    if (rest > 0) groups.push({ name: "Other", n: rest, color: OTHER_COLOR });
+    return groups;
+  };
+
+  const renderAttackLegend = (groups) => {
+    const list = document.querySelector(".attack-legend");
+    if (!list) return;
+    list.innerHTML = "";
+
+    if (groups.length === 0) {
+      const li = document.createElement("li");
+      li.textContent = "No threats detected";
+      list.appendChild(li);
+      return;
+    }
+
+    groups.forEach((g) => {
+      const li = document.createElement("li");
+
+      const dot = document.createElement("span");
+      dot.className = "legend-dot";
+      dot.style.background = g.color;
+
+      const label = document.createElement("span");
+      label.textContent = g.name;
+
+      const count = document.createElement("strong");
+      count.textContent = String(g.n);
+
+      li.append(dot, label, count);
+      list.appendChild(li);
+    });
   };
 
   const renderAttackTypes = (alerts) => {
-    const counts = { "Port Scan": 0, DDoS: 0, "Malware C2": 0, Other: 0 };
-    alerts.forEach((a) => {
-      counts[categoryOf(a.type)] += 1;
-    });
-
-    setLegendCount("Port Scan", counts["Port Scan"]);
-    setLegendCount("DDoS", counts.DDoS);
-    setLegendCount("Malware C2", counts["Malware C2"]);
+    const groups = groupAlerts(alerts);
+    renderAttackLegend(groups);
 
     if (!attackTypesChart) return;
 
-    const colors = {
-      "Port Scan": "#3b82f6",
-      DDoS: "#14b8a6",
-      "Malware C2": "#f59e0b",
-      Other: "#94a3b8",
-    };
-    const total = alerts.length;
+    const total = alerts.length; // always equals the sum of all slices
     const R = 40;
     const C = 2 * Math.PI * R;
     let offset = 0;
 
     const segments = total
-      ? Object.entries(counts)
-          .filter(([, n]) => n > 0)
-          .map(([name, n]) => {
-            const len = (n / total) * C;
-            const seg = `<circle cx="60" cy="60" r="${R}" fill="none" stroke="${colors[name]}" stroke-width="16" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 60 60)"><title>${name}: ${n}</title></circle>`;
+      ? groups
+          .map((g) => {
+            const len = (g.n / total) * C;
+            const seg = `<circle cx="60" cy="60" r="${R}" fill="none" stroke="${g.color}" stroke-width="16" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 60 60)"><title>${g.name}: ${g.n}</title></circle>`;
             offset += len;
             return seg;
           })
