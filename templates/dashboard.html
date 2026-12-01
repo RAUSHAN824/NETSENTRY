@@ -14,50 +14,54 @@
 
 <body>
 
-    <div class="dashboard">
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+
+    <div class="dashboard" id="dashboard-root">
 
         <!-- SIDEBAR -->
-        <aside class="sidebar" aria-label="Main navigation">
-            <a class="brand" href="{{ url_for('dashboard') }}">
-                <span class="brand__icon" aria-hidden="true">N</span>
-                <span class="brand__name">NIDS</span>
-            </a>
+        <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+            <div class="sidebar__top">
+                <a class="brand" href="{{ url_for('dashboard') }}">
+                    <span class="brand__icon" aria-hidden="true">N</span>
+                    <span class="brand__name">NIDS</span>
+                </a>
 
-            <button type="button"
-                    class="sidebar__toggle"
-                    id="sidebar-toggle"
-                    aria-label="Toggle navigation"
-                    aria-expanded="true"
-                    aria-controls="sidebar-navigation">
-                <span aria-hidden="true">☰</span>
-            </button>
+                <button type="button"
+                        class="sidebar__toggle"
+                        id="sidebar-toggle"
+                        aria-label="Toggle navigation menu"
+                        aria-expanded="true"
+                        aria-controls="sidebar-navigation">
+                    <span aria-hidden="true">☰</span>
+                </button>
+            </div>
 
             <nav class="sidebar__nav" id="sidebar-navigation" aria-label="Main menu">
                 <a class="nav-link nav-link--active"
                    href="{{ url_for('dashboard') }}"
                    aria-current="page">
                     <span class="nav-link__icon" aria-hidden="true">◫</span>
-                    <span>Dashboard</span>
+                    <span class="nav-link__text">Dashboard</span>
                 </a>
 
-                <a class="nav-link" href="#">
+                <a class="nav-link" href="#upload-panel" data-action="go-upload">
                     <span class="nav-link__icon" aria-hidden="true">⇧</span>
-                    <span>PCAP Analysis</span>
+                    <span class="nav-link__text">PCAP Analysis</span>
                 </a>
 
-                <a class="nav-link" href="#">
+                <a class="nav-link" href="#alerts-panel" data-action="view-reports">
                     <span class="nav-link__icon" aria-hidden="true">▤</span>
-                    <span>Reports</span>
+                    <span class="nav-link__text">Reports</span>
                 </a>
 
-                <a class="nav-link" href="#">
+                <a class="nav-link" href="#" aria-disabled="true" data-coming-soon>
                     <span class="nav-link__icon" aria-hidden="true">◷</span>
-                    <span>History</span>
+                    <span class="nav-link__text">History</span>
                 </a>
 
-                <a class="nav-link" href="#">
+                <a class="nav-link" href="#" aria-disabled="true" data-coming-soon>
                     <span class="nav-link__icon" aria-hidden="true">⚙</span>
-                    <span>Settings</span>
+                    <span class="nav-link__text">Settings</span>
                 </a>
             </nav>
 
@@ -67,9 +71,13 @@
             </div>
         </aside>
 
+        <!-- Backdrop for mobile sidebar -->
+        <div class="sidebar-backdrop" id="sidebar-backdrop" hidden></div>
+
 
         <!-- MAIN CONTENT -->
-        <main class="main-content">
+        <!-- data-state: empty | uploading | analyzing | ready | error -->
+        <main class="main-content" id="main-content" data-state="empty" data-demo="true" tabindex="-1">
 
             <!-- TOPBAR -->
             <header class="topbar">
@@ -78,18 +86,29 @@
                     <h1>NIDS Dashboard</h1>
                 </div>
 
-                <div class="topbar__status" aria-label="System and analysis status">
+                <div class="topbar__status" role="status" aria-live="polite" aria-label="System and analysis status">
                     <div class="status-item">
                         <span class="status-indicator status-indicator--ready" aria-hidden="true"></span>
-                        <span>System ready</span>
+                        <span id="system-status">System ready</span>
                     </div>
 
                     <div class="status-item">
-                        <span class="status-indicator status-indicator--idle" aria-hidden="true"></span>
-                        <span id="analysis-status">No analysis running</span>
+                        <span class="status-indicator status-indicator--idle" id="analysis-indicator" aria-hidden="true"></span>
+                        <span id="analysis-status">Waiting for a PCAP upload</span>
                     </div>
                 </div>
             </header>
+
+
+            <!-- DEMO DATA BANNER (very visible; JS hides it once real data is loaded) -->
+            <div class="demo-banner" id="demo-banner" role="note">
+                <span class="demo-banner__tag">DEMO DATA</span>
+                <p class="demo-banner__text">
+                    You are viewing <strong>sample data</strong>, not a real analysis.
+                    Upload your own PCAP file to see real results.
+                </p>
+                <button type="button" class="button button--small" data-action="go-upload">Upload PCAP</button>
+            </div>
 
 
             <!-- ERROR BANNER -->
@@ -120,31 +139,64 @@
                 </button>
             </section>
 
-            <!-- Upload guidance and progress -->
-            <section class="upload-panel" id="upload-panel" aria-labelledby="upload-title">
-                <div class="upload-panel__content">
-                    <h2 id="upload-title">Upload a PCAP to get started</h2>
-                    <p>Select a packet capture file to begin analysis.</p>
-                    <p class="upload-panel__hint">Supported formats: .pcap, .pcapng</p>
 
-                    <label class="button button--primary" for="pcap-file-input">
-                        Choose PCAP file
-                    </label>
-                    <input type="file"
-                           id="pcap-file-input"
-                           name="pcap_file"
-                           accept=".pcap,.pcapng,application/vnd.tcpdump.pcap"
-                           aria-describedby="upload-help upload-progress">
+            <!-- UPLOAD PANEL (main call to action) -->
+            <section class="upload-panel"
+                     id="upload-panel"
+                     aria-labelledby="upload-title"
+                     data-max-mb="50"
+                     data-extensions=".pcap,.pcapng">
 
-                    <p id="upload-help" class="upload-panel__hint">
-                        Choose a supported packet capture file from your device.
-                    </p>
+                <div class="upload-panel__dropzone" id="upload-dropzone">
+                    <span class="upload-panel__icon" aria-hidden="true">⇧</span>
 
-                    <progress id="upload-progress" value="0" max="100" hidden>
-                        0%
-                    </progress>
-                    <p id="upload-progress-label" aria-live="polite"></p>
+                    <div class="upload-panel__content">
+                        <h2 id="upload-title">Upload a PCAP to get started</h2>
+                        <p>Select or drag and drop a packet capture file to begin analysis.</p>
+
+                        <ul class="upload-panel__specs" aria-label="Upload requirements">
+                            <li><strong>File types:</strong> .pcap, .pcapng</li>
+                            <li><strong>Max size:</strong> <span id="max-size-label">50 MB</span></li>
+                        </ul>
+
+                        <div class="upload-panel__actions">
+                            <label class="button button--primary" for="pcap-file-input" id="choose-file-label">
+                                Choose PCAP file
+                            </label>
+                            <input type="file"
+                                   id="pcap-file-input"
+                                   name="pcap_file"
+                                   class="visually-hidden"
+                                   accept=".pcap,.pcapng"
+                                   aria-describedby="upload-help">
+                        </div>
+
+                        <p id="upload-help" class="upload-panel__hint">
+                            Your file is uploaded to the server for analysis. Only .pcap and .pcapng files are accepted.
+                        </p>
+                    </div>
                 </div>
+
+                <!-- Upload / analysis progress -->
+                <div class="upload-progress" id="upload-progress-box" hidden>
+                    <div class="upload-progress__head">
+                        <p class="upload-progress__file" id="upload-file-name"></p>
+                        <button type="button" class="button button--small button--ghost" id="cancel-upload" hidden>
+                            Cancel
+                        </button>
+                    </div>
+
+                    <ol class="steps" id="upload-steps" aria-label="Analysis steps">
+                        <li class="steps__item" data-step="upload">Uploading</li>
+                        <li class="steps__item" data-step="analyze">Analyzing</li>
+                        <li class="steps__item" data-step="done">Done</li>
+                    </ol>
+
+                    <progress id="upload-progress" value="0" max="100" aria-label="Upload progress">0%</progress>
+                    <p id="upload-progress-label" class="upload-progress__label" role="status" aria-live="polite"></p>
+                </div>
+
+                <p class="upload-panel__error" id="upload-inline-error" role="alert" hidden></p>
             </section>
 
 
@@ -156,7 +208,7 @@
                     <p class="verdict__sub" id="verdict-sub"></p>
                 </div>
 
-                <ul class="verdict__counts" aria-label="Alerts by severity">
+                <ul class="verdict__counts" aria-label="Alerts by severity. Select one to filter the alert list.">
                     <li class="sev-pill sev-pill--critical">
                         <button type="button" data-severity-filter="critical">
                             <strong id="sev-critical">0</strong> Critical
@@ -200,8 +252,9 @@
                     <button type="button"
                             class="summary-card__value summary-card__value--button"
                             id="threats-detected"
-                            aria-label="Show detected threats">—</button>
-                    <p class="summary-card__caption">In the selected analysis</p>
+                            data-action="show-threats"
+                            aria-label="Threats detected: show the filtered alert list">—</button>
+                    <p class="summary-card__caption">Select the number to view alerts</p>
                 </article>
 
                 <article class="summary-card">
@@ -220,38 +273,47 @@
                     <div class="panel__header">
                         <div>
                             <h2>Network Traffic Overview</h2>
-                            <p>Packet volume over the selected capture</p>
+                            <p>Packets per time interval in the selected capture</p>
                         </div>
 
                         <div class="panel__tools">
                             <label for="traffic-time-range">Time range</label>
-                            <select id="traffic-time-range" aria-label="Select traffic chart time range">
-                                <option value="all">All traffic</option>
-                                <option value="1h">Last hour</option>
-                                <option value="24h">Last 24 hours</option>
+                            <select id="traffic-time-range">
+                                <option value="all">Entire capture</option>
+                                <option value="1h">Last 1 hour of capture</option>
+                                <option value="15m">Last 15 minutes of capture</option>
                             </select>
 
-                            <span class="panel__tag" id="traffic-file-label">Demo data</span>
+                            <span class="panel__tag panel__tag--demo" id="traffic-file-label">Demo data</span>
                         </div>
                     </div>
 
-                    <div class="chart-area"
-                         id="traffic-chart"
-                         role="img"
-                         aria-label="Network traffic chart will appear here after a PCAP file is analyzed.">
-                        <p class="empty-state">
-                            Analyze a PCAP file to view traffic data.
-                        </p>
+                    <p class="chart-range-label" id="traffic-range-label" aria-live="polite">
+                        Showing: entire capture
+                    </p>
+
+                    <div class="chart-wrap">
+                        <div class="chart-area"
+                             id="traffic-chart"
+                             role="img"
+                             aria-label="Network traffic chart will appear here after a PCAP file is analyzed.">
+                            <p class="empty-state">
+                                Analyze a PCAP file to view traffic data.
+                            </p>
+                        </div>
+
+                        <!-- Hover details (positioned by script.js) -->
+                        <div class="chart-tooltip" id="traffic-tooltip" role="tooltip" hidden></div>
                     </div>
 
                     <div class="chart-legend" aria-label="Traffic categories">
                         <span class="legend-item">
                             <span class="legend-dot legend-dot--normal" aria-hidden="true"></span>
-                            Normal
+                            Normal traffic
                         </span>
                         <span class="legend-item">
                             <span class="legend-dot legend-dot--suspicious" aria-hidden="true"></span>
-                            Suspicious
+                            Suspicious traffic
                         </span>
                     </div>
                 </article>
@@ -298,50 +360,82 @@
             <section class="data-grid" aria-label="Detailed analysis results">
 
                 <!-- RECENT ALERTS -->
-                <article class="panel alerts-panel" id="alerts-panel">
+                <article class="panel alerts-panel" id="alerts-panel" tabindex="-1">
                     <div class="panel__header">
                         <div>
                             <h2>Recent Alerts</h2>
-                            <p>Findings from the selected PCAP analysis</p>
+                            <p>Select a row to see full details</p>
                         </div>
 
-                        <a class="text-link" href="#">View reports</a>
+                        <a class="text-link" href="#alerts-panel" data-action="view-reports">View reports</a>
+                    </div>
+
+                    <!-- Severity filter chips -->
+                    <div class="filter-chips" role="group" aria-label="Filter alerts by severity">
+                        <button type="button" class="chip is-active" data-severity-filter="all" aria-pressed="true">All</button>
+                        <button type="button" class="chip chip--critical" data-severity-filter="critical" aria-pressed="false">Critical</button>
+                        <button type="button" class="chip chip--high" data-severity-filter="high" aria-pressed="false">High</button>
+                        <button type="button" class="chip chip--medium" data-severity-filter="medium" aria-pressed="false">Medium</button>
+                        <button type="button" class="chip chip--low" data-severity-filter="low" aria-pressed="false">Low</button>
                     </div>
 
                     <div class="table-tools">
-                        <label for="alerts-search">Search alerts</label>
-                        <input type="search"
-                               id="alerts-search"
-                               placeholder="Search alerts..."
-                               aria-controls="recent-alerts-table">
+                        <div class="field">
+                            <label for="alerts-search">Search alerts</label>
+                            <input type="search"
+                                   id="alerts-search"
+                                   placeholder="Search by IP, type or details"
+                                   autocomplete="off"
+                                   aria-controls="recent-alerts-table">
+                        </div>
 
-                        <label for="alerts-sort">Sort alerts</label>
-                        <select id="alerts-sort" aria-controls="recent-alerts-table">
-                            <option value="time-desc">Newest first</option>
-                            <option value="time-asc">Oldest first</option>
-                            <option value="severity">Severity</option>
-                        </select>
+                        <div class="field">
+                            <label for="alerts-sort">Sort by</label>
+                            <select id="alerts-sort" aria-controls="recent-alerts-table">
+                                <option value="time-desc">Newest first</option>
+                                <option value="time-asc">Oldest first</option>
+                                <option value="severity">Severity (highest first)</option>
+                            </select>
+                        </div>
 
-                        <button type="button" id="clear-alert-filters">Clear filters</button>
-                        <span id="active-alert-filter" aria-live="polite"></span>
+                        <button type="button" class="button button--small button--ghost" id="clear-alert-filters">
+                            Clear filters
+                        </button>
                     </div>
 
-                    <div class="table-wrapper" tabindex="0" aria-label="Scrollable recent alerts table">
+                    <p class="table-meta" id="active-alert-filter" role="status" aria-live="polite"></p>
+
+                    <div class="table-wrapper" tabindex="0" role="region" aria-label="Scrollable recent alerts table">
                         <table id="recent-alerts-table">
                             <thead>
                                 <tr>
-                                    <th scope="col" aria-sort="none">Time</th>
-                                    <th scope="col" aria-sort="none">Attack Type</th>
-                                    <th scope="col" aria-sort="none">Source IP</th>
-                                    <th scope="col" aria-sort="none">Destination IP</th>
-                                    <th scope="col" aria-sort="none">Detection Details</th>
+                                    <th scope="col" aria-sort="none">
+                                        <button type="button" class="th-sort" data-sort-key="time">Time</button>
+                                    </th>
+                                    <th scope="col" aria-sort="none">
+                                        <button type="button" class="th-sort" data-sort-key="severity">Severity</button>
+                                    </th>
+                                    <th scope="col" aria-sort="none">
+                                        <button type="button" class="th-sort" data-sort-key="type">Attack Type</button>
+                                    </th>
+                                    <th scope="col" aria-sort="none">
+                                        <button type="button" class="th-sort" data-sort-key="src">Source IP</button>
+                                    </th>
+                                    <th scope="col" aria-sort="none">
+                                        <button type="button" class="th-sort" data-sort-key="dst">Destination IP</button>
+                                    </th>
+                                    <th scope="col">Detection Details</th>
                                 </tr>
                             </thead>
 
                             <tbody id="recent-alerts-body">
                                 <tr class="empty-row">
-                                    <td colspan="5">
-                                        No alerts to display. Analyze a PCAP file to see detections.
+                                    <td colspan="6">
+                                        <p>No alerts to display yet.</p>
+                                        <div class="empty-actions">
+                                            <button type="button" class="button button--small button--primary" data-action="go-upload">Upload PCAP</button>
+                                            <button type="button" class="button button--small button--ghost" data-action="view-reports">View Reports</button>
+                                        </div>
                                     </td>
                                 </tr>
                             </tbody>
@@ -355,31 +449,43 @@
                     <div class="panel__header">
                         <div>
                             <h2>Top Talkers</h2>
-                            <p>Highest traffic volume by IP</p>
+                            <p>Highest traffic volume by IP. Select a row for details</p>
                         </div>
                     </div>
 
                     <div class="table-tools">
-                        <label for="talkers-search">Search IP addresses</label>
-                        <input type="search"
-                               id="talkers-search"
-                               placeholder="Search IP addresses..."
-                               aria-controls="top-talkers-table">
+                        <div class="field">
+                            <label for="talkers-search">Search IP addresses</label>
+                            <input type="search"
+                                   id="talkers-search"
+                                   placeholder="Search IP address"
+                                   autocomplete="off"
+                                   aria-controls="top-talkers-table">
+                        </div>
                     </div>
 
-                    <div class="table-wrapper" tabindex="0" aria-label="Scrollable top talkers table">
+                    <p class="table-meta" id="talkers-meta" role="status" aria-live="polite"></p>
+
+                    <div class="table-wrapper" tabindex="0" role="region" aria-label="Scrollable top talkers table">
                         <table id="top-talkers-table">
                             <thead>
                                 <tr>
-                                    <th scope="col" aria-sort="none">IP Address</th>
-                                    <th scope="col" aria-sort="none">Traffic Volume</th>
+                                    <th scope="col" aria-sort="none">
+                                        <button type="button" class="th-sort" data-sort-key="ip">IP Address</button>
+                                    </th>
+                                    <th scope="col" aria-sort="none">
+                                        <button type="button" class="th-sort" data-sort-key="volume">Traffic Volume</button>
+                                    </th>
                                 </tr>
                             </thead>
 
                             <tbody id="top-talkers-body">
                                 <tr class="empty-row">
                                     <td colspan="2">
-                                        No traffic data. Analyze a PCAP file to see top talkers.
+                                        <p>No traffic data yet.</p>
+                                        <div class="empty-actions">
+                                            <button type="button" class="button button--small button--primary" data-action="go-upload">Upload PCAP</button>
+                                        </div>
                                     </td>
                                 </tr>
                             </tbody>
@@ -397,6 +503,22 @@
 
         </main>
     </div>
+
+
+    <!-- DETAILS DIALOG (alert row / top talker row) -->
+    <dialog class="detail-dialog" id="detail-dialog" aria-labelledby="detail-title">
+        <div class="detail-dialog__head">
+            <h2 id="detail-title">Details</h2>
+            <button type="button" class="detail-dialog__close" id="detail-close" aria-label="Close details">&times;</button>
+        </div>
+        <dl class="detail-dialog__body" id="detail-body"></dl>
+        <div class="detail-dialog__foot">
+            <button type="button" class="button button--primary" id="detail-done">Close</button>
+        </div>
+    </dialog>
+
+    <!-- Small toast for short messages (e.g. "Coming soon") -->
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
 </body>
 </html>
