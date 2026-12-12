@@ -26,8 +26,66 @@ document.addEventListener("DOMContentLoaded", () => {
     critical: "#ef4444",
     high: "#f97316",
     medium: "#eab308",
-    low: "#3b82f6",
+    low: "#22c55e",
     info: "#94a3b8",
+  };
+  const SEV_ORDER = { critical: 4, high: 3, medium: 2, low: 1 };
+  const SEV_LABEL = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
+
+  const esc = (value) =>
+    String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  // Lighten a hex colour (0 = same, 1 = white). Used to tell apart types of equal severity.
+  const lighten = (hex, amount) => {
+    const n = parseInt(hex.slice(1), 16);
+    const mix = (c) => Math.round(c + (255 - c) * amount).toString(16).padStart(2, "0");
+    return `#${mix((n >> 16) & 255)}${mix((n >> 8) & 255)}${mix(n & 255)}`;
+  };
+
+  // Plain-language help for each kind of alert. Matched by keywords in the alert type.
+  const ALERT_HELP = [
+    { match: ["syn flood"], what: "Many connection requests arrived, but almost none were completed.",
+      why: "The server keeps waiting for handshakes that never finish, so real users can no longer connect.",
+      action: "Rate-limit or block the source, turn on SYN cookies, and check that the target service is healthy." },
+    { match: ["port scan", "null scan", "fin scan", "xmas scan"], what: "One device knocked on many ports of another device in a short time.",
+      why: "Attackers do this first, to find out which services are open before they attack one.",
+      action: "Check whether the source is an authorised scanner. If not, block it at the firewall and close ports you do not need." },
+    { match: ["brute force"], what: "Many login attempts were made to the same service in a short time.",
+      why: "Someone may be guessing passwords. If one guess works, they get into the system.",
+      action: "Check the service logs for a successful login, block the source, and use strong passwords or key-based login with lockout." },
+    { match: ["sweep"], what: "One device probed many hosts to see which ones are alive.",
+      why: "Mapping the network is usually the first step before a targeted attack.",
+      action: "Check whether it is an admin or monitoring tool. If not, block that source and review the device." },
+    { match: ["arp spoof"], what: "One IP address was claimed by two different MAC addresses.",
+      why: "An attacker can sit between two devices and read or change their traffic (man-in-the-middle).",
+      action: "Find which MAC address is the real one, isolate the other device, and use static ARP entries or ARP inspection on the switch." },
+    { match: ["dns tunnel"], what: "One device sent unusually long or very many DNS requests.",
+      why: "Data can be hidden inside DNS names to sneak it out of the network or to control malware.",
+      action: "Inspect the device, review its DNS logs, and block the domain being used." },
+    { match: ["dga", "random dns"], what: "A device asked for many random-looking domain names.",
+      why: "Some malware generates random domains to find its controller.",
+      action: "Isolate the device, scan it for malware, and block those domains." },
+    { match: ["dns volume"], what: "One device sent a very large number of DNS requests.",
+      why: "It can be a misbehaving application, or a sign of DNS tunnelling.",
+      action: "Check what is running on the device and review the domains it asked for." },
+    { match: ["cleartext", "credentials"], what: "A username or password was sent without encryption.",
+      why: "Anyone on the network path can read it.",
+      action: "Change that password and move to an encrypted service such as SFTP, SSH or HTTPS." },
+    { match: ["icmp flood", "udp flood"], what: "A very large number of packets was sent to one target in a short time.",
+      why: "It can overload the target and make it unavailable (denial of service).",
+      action: "Rate-limit or block the source and check the health of the target." },
+    { match: ["suspicious port"], what: "Traffic used a port that is often linked to backdoors or hacking tools.",
+      why: "Legitimate software rarely uses these ports.",
+      action: "Find the program using that port. If it is not needed, block the port." },
+  ];
+  const FALLBACK_HELP = {
+    what: "This traffic matched one of the detection rules.",
+    why: "It is a pattern that is often seen during attacks, but it is not proof of one.",
+    action: "Check the source device and the evidence above, then decide whether to block it.",
+  };
+  const helpFor = (type) => {
+    const t = String(type || "").toLowerCase();
+    return ALERT_HELP.find((h) => h.match.some((m) => t.includes(m))) || FALLBACK_HELP;
   };
 
   const fmtBytes = (bytes) => {
@@ -213,28 +271,35 @@ document.addEventListener("DOMContentLoaded", () => {
   };
 
   // ---- Attack types chart: groups come from the alerts themselves ----
-  const PALETTE = ["#3b82f6", "#14b8a6", "#f59e0b", "#ef4444", "#a855f7", "#ec4899"];
   const OTHER_COLOR = "#94a3b8";
-  const MAX_NAMED = 6; // show the 6 biggest types, group the rest as "Other"
+  const MAX_NAMED = 6; // show the 6 most serious types, group the rest as "Other"
 
   // "Brute Force (SSH)" -> "Brute Force", so related alerts count together.
   const baseType = (type) =>
     String(type || "Unknown").replace(/\s*\(.*?\)\s*/g, " ").trim();
 
   const groupAlerts = (alerts) => {
-    const counts = new Map();
+    const byName = new Map();
     alerts.forEach((a) => {
       const name = baseType(a.type);
-      counts.set(name, (counts.get(name) || 0) + 1);
+      const sev = SEV_ORDER[a.severity] ? a.severity : "low";
+      const g = byName.get(name) || { name, n: 0, sev };
+      g.n += 1;
+      if (SEV_ORDER[sev] > SEV_ORDER[g.sev]) g.sev = sev;
+      byName.set(name, g);
     });
 
-    const sorted = [...counts.entries()].sort((x, y) => y[1] - x[1]);
-    const groups = sorted
-      .slice(0, MAX_NAMED)
-      .map(([name, n], i) => ({ name, n, color: PALETTE[i] }));
+    // Most serious first, then biggest. Colour = severity; equal severities get lighter shades.
+    const sorted = [...byName.values()].sort((x, y) => SEV_ORDER[y.sev] - SEV_ORDER[x.sev] || y.n - x.n);
+    const seen = {};
+    const groups = sorted.slice(0, MAX_NAMED).map((g) => {
+      const k = seen[g.sev] || 0;
+      seen[g.sev] = k + 1;
+      return { ...g, color: lighten(SEV_COLORS[g.sev], Math.min(0.55, k * 0.22)) };
+    });
 
-    const rest = sorted.slice(MAX_NAMED).reduce((sum, [, n]) => sum + n, 0);
-    if (rest > 0) groups.push({ name: "Other", n: rest, color: OTHER_COLOR });
+    const rest = sorted.slice(MAX_NAMED).reduce((sum, g) => sum + g.n, 0);
+    if (rest > 0) groups.push({ name: "Other", n: rest, sev: "low", color: OTHER_COLOR });
     return groups;
   };
 
@@ -252,6 +317,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     groups.forEach((g) => {
       const li = document.createElement("li");
+      li.title = g.name === "Other" ? `${g.n} other alert(s)` : `${g.n} alert(s), highest severity: ${SEV_LABEL[g.sev]}`;
 
       const dot = document.createElement("span");
       dot.className = "legend-dot";
@@ -283,7 +349,7 @@ document.addEventListener("DOMContentLoaded", () => {
       ? groups
           .map((g) => {
             const len = (g.n / total) * C;
-            const seg = `<circle cx="60" cy="60" r="${R}" fill="none" stroke="${g.color}" stroke-width="16" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 60 60)"><title>${g.name}: ${g.n}</title></circle>`;
+            const seg = `<circle cx="60" cy="60" r="${R}" fill="none" stroke="${g.color}" stroke-width="16" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 60 60)"><title>${esc(g.name)}: ${g.n}</title></circle>`;
             offset += len;
             return seg;
           })
@@ -302,6 +368,60 @@ document.addEventListener("DOMContentLoaded", () => {
       </svg>`;
   };
 
+  const makeBadge = (severity) => {
+    const badge = document.createElement("span");
+    const sev = SEV_ORDER[severity] ? severity : "low";
+    badge.className = `sev-badge sev-badge--${sev}`;
+    badge.textContent = SEV_LABEL[sev];
+    return badge;
+  };
+
+  const detailBlock = (title, text) => {
+    const box = document.createElement("div");
+    const h = document.createElement("h4");
+    h.textContent = title;
+    const p = document.createElement("p");
+    p.textContent = text;
+    box.append(h, p);
+    return box;
+  };
+
+  // The expandable row under each alert: what happened, why it matters, what to do.
+  const buildDetailRow = (a, columns) => {
+    const row = document.createElement("tr");
+    row.className = "alert-detail";
+    row.hidden = true;
+
+    const cell = document.createElement("td");
+    cell.colSpan = columns;
+
+    const help = helpFor(a.type);
+    const grid = document.createElement("div");
+    grid.className = "alert-detail__grid";
+    grid.append(
+      detailBlock("What happened", a.description || help.what),
+      detailBlock("Why it matters", help.why),
+      detailBlock("What to do", help.action)
+    );
+
+    const meta = document.createElement("div");
+    meta.className = "alert-detail__meta";
+    const chip = (text) => {
+      const s = document.createElement("span");
+      s.className = "meta-chip";
+      s.textContent = text;
+      return s;
+    };
+    meta.append(makeBadge(a.severity));
+    if (a.count) meta.append(chip(`${a.count} event${a.count === 1 ? "" : "s"}`));
+    if (a.src || a.dst) meta.append(chip(`${a.src || "?"} \u2192 ${a.dst || "?"}`));
+    if (a.mitre) meta.append(chip(`MITRE ${a.mitre}`));
+
+    cell.append(grid, meta);
+    row.appendChild(cell);
+    return row;
+  };
+
   const renderAlerts = (alerts) => {
     if (!recentAlertsBody) return;
     recentAlertsBody.innerHTML = "";
@@ -315,14 +435,13 @@ document.addEventListener("DOMContentLoaded", () => {
       const row = document.createElement("tr");
       row.dataset.severity = String(a.severity || "").toLowerCase();
       row.dataset.order = String(index);
-      row.append(
-        makeCell("—"),
-        makeCell(`${a.type} (${a.severity})`, SEV_COLORS[a.severity]),
-        makeCell(a.src),
-        makeCell(a.dst),
-        makeCell(a.description)
-      );
-      recentAlertsBody.appendChild(row);
+
+      const typeCell = document.createElement("td");
+      typeCell.append(document.createTextNode(`${a.type} `), makeBadge(a.severity));
+
+      row.append(makeCell("\u2014"), typeCell, makeCell(a.src), makeCell(a.dst), makeCell(a.description));
+      row._detail = buildDetailRow(a, 5);
+      recentAlertsBody.append(row, row._detail);
     });
   };
 
@@ -553,6 +672,27 @@ document.addEventListener("DOMContentLoaded", () => {
       .detail-dialog button{padding:.6rem 1.2rem;border-radius:8px;border:0;font-weight:700;
         background:#5b6cff;color:#fff;cursor:pointer}
       .sr-live{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+      .sev-badge{display:inline-block;margin-left:.35rem;padding:.1rem .55rem;border-radius:999px;
+        font-size:.72rem;font-weight:700;letter-spacing:.02em;vertical-align:middle;color:#fff}
+      .sev-badge--critical{background:#dc2626}
+      .sev-badge--high{background:#ea580c}
+      .sev-badge--medium{background:#ca8a04}
+      .sev-badge--low{background:#16a34a}
+      #recent-alerts-body tr[aria-expanded] td:first-child::before{content:"\\25B8";display:inline-block;
+        margin-right:.45rem;opacity:.7;transition:transform .15s ease}
+      #recent-alerts-body tr[aria-expanded="true"] td:first-child::before{transform:rotate(90deg)}
+      #recent-alerts-body tr[aria-expanded="true"]{background:rgba(120,140,255,.10)}
+      .alert-detail td{background:rgba(91,108,255,.07);padding:1rem 1.25rem !important}
+      .alert-detail:not([hidden]) td{animation:detailIn .18s ease}
+      .alert-detail__grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:1rem 1.5rem}
+      .alert-detail h4{margin:0 0 .3rem;font-size:.7rem;letter-spacing:.08em;text-transform:uppercase;opacity:.7}
+      .alert-detail p{margin:0;line-height:1.5}
+      .alert-detail__meta{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-top:.9rem}
+      .alert-detail__meta .sev-badge{margin-left:0}
+      .meta-chip{font-size:.78rem;padding:.15rem .6rem;border-radius:999px;border:1px solid rgba(148,163,184,.4)}
+      .verdict__counts .sev-pill{padding:.3rem .9rem;white-space:nowrap}
+      @keyframes detailIn{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+      @media (prefers-reduced-motion:reduce){.alert-detail:not([hidden]) td{animation:none}}
       .drop-active{outline:3px dashed #5b6cff !important;outline-offset:4px}
     `;
     document.head.appendChild(style);
@@ -574,7 +714,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // ---------------------------------------------------- helpers
     const dataRows = (body) =>
-      body ? [...body.querySelectorAll("tr:not(.empty-row):not(.filter-empty)")] : [];
+      body ? [...body.querySelectorAll("tr:not(.empty-row):not(.filter-empty):not(.alert-detail)")] : [];
 
     const headerLabels = (body) => {
       const cells = body?.closest("table")?.tHead?.rows[0]?.cells;
@@ -602,7 +742,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const reorder = (body, sorter) => {
       const rows = dataRows(body).sort(sorter);
       const emptyRow = body.querySelector(".filter-empty");
-      rows.forEach((r) => body.appendChild(r));
+      rows.forEach((r) => {
+        body.appendChild(r);
+        if (r._detail) body.appendChild(r._detail); // keep the detail row under its alert
+      });
       if (emptyRow) body.appendChild(emptyRow);
     };
 
@@ -623,6 +766,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const textOk = row.textContent.toLowerCase().includes(query);
         const sevOk = !activeSeverity || row.dataset.severity === activeSeverity;
         row.hidden = !(textOk && sevOk);
+        if (row._detail) row._detail.hidden = row.hidden || row.getAttribute("aria-expanded") !== "true";
         if (!row.hidden) visible += 1;
       });
 
@@ -784,21 +928,30 @@ document.addEventListener("DOMContentLoaded", () => {
       dataRows(body).forEach((row) => {
         row.tabIndex = 0;
         row.setAttribute("role", "button");
+        if (row._detail && !row.hasAttribute("aria-expanded")) row.setAttribute("aria-expanded", "false");
       });
+    }
+
+    // Alerts open in place; clicking again closes them.
+    function toggleAlert(row) {
+      if (!row._detail) return;
+      const open = row.getAttribute("aria-expanded") !== "true";
+      row.setAttribute("aria-expanded", String(open));
+      row._detail.hidden = !open;
     }
 
     function wireRowDetails(body, title) {
       if (!body) return;
-      const open = (row) => openDetails(row, title, headerLabels(body));
+      const open = (row) => (row._detail ? toggleAlert(row) : openDetails(row, title, headerLabels(body)));
       body.addEventListener("click", (e) => {
         if (e.target.closest("button, a")) return;
         const row = e.target.closest("tr");
-        if (row && body.contains(row) && !row.matches(".empty-row, .filter-empty")) open(row);
+        if (row && body.contains(row) && !row.matches(".empty-row, .filter-empty, .alert-detail")) open(row);
       });
       body.addEventListener("keydown", (e) => {
         if (e.key !== "Enter" && e.key !== " ") return;
         const row = e.target.closest("tr");
-        if (row && row === e.target && !row.matches(".empty-row, .filter-empty")) {
+        if (row && row === e.target && !row.matches(".empty-row, .filter-empty, .alert-detail")) {
           e.preventDefault();
           open(row);
         }
