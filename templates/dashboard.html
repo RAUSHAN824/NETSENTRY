@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 
@@ -8,7 +7,7 @@
 
     <meta name="description" content="PCAP-based network intrusion detection dashboard for analyzing uploaded packet capture files.">
 
-    <title>NIDS Dashboard</title>
+    <title>Home · NetSentry</title>
 
     <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
     <script src="{{ url_for('static', filename='script.js') }}" defer></script>
@@ -28,30 +27,34 @@
 
             <nav class="sidebar__nav" aria-label="Main menu">
 
-                <a class="nav-link nav-link--active"
-                   href="{{ url_for('dashboard') }}"
-                   aria-current="page">
+                <a class="nav-link nav-link--active" data-view="home" href="#home" aria-current="page">
+                    <span class="nav-link__icon" aria-hidden="true">⌂</span>
+                    <span>Home</span>
+                </a>
+
+                <a class="nav-link" data-view="dashboard"
+                   href="#dashboard">
 
                     <span class="nav-link__icon" aria-hidden="true">◫</span>
                     <span>Dashboard</span>
                 </a>
 
-                <a class="nav-link" href="#">
+                <a class="nav-link" data-view="analysis" href="#analysis">
                     <span class="nav-link__icon" aria-hidden="true">⇧</span>
                     <span>PCAP Analysis</span>
                 </a>
 
-                <a class="nav-link" href="#">
+                <a class="nav-link" data-view="reports" href="#reports">
                     <span class="nav-link__icon" aria-hidden="true">▤</span>
                     <span>Reports</span>
                 </a>
 
-                <a class="nav-link" href="#">
+                <a class="nav-link" data-view="history" href="#history">
                     <span class="nav-link__icon" aria-hidden="true">◷</span>
                     <span>History</span>
                 </a>
 
-                <a class="nav-link" href="#">
+                <a class="nav-link" data-view="settings" href="#settings">
                     <span class="nav-link__icon" aria-hidden="true">⚙</span>
                     <span>Settings</span>
                 </a>
@@ -59,9 +62,8 @@
             </nav>
 
             <div class="sidebar__footer">
-                 <span class="demo-badge">@TEAM_RJ</span>
-                <p class="sidebar__note">Version v1.2</p>
-               
+                <p class="sidebar__note">PCAP analysis workspace</p>
+                <span class="demo-badge">Demo data</span>
             </div>
 
         </aside>
@@ -75,7 +77,7 @@
 
                 <div class="topbar__heading">
                     <p class="eyebrow">Network security</p>
-                    <h1>NIDS Dashboard</h1>
+                    <h1 id="view-title" tabindex="-1">Home</h1>
                 </div>
 
                 <div class="topbar__status" aria-label="System and analysis status">
@@ -107,12 +109,101 @@
             </div>
 
 
+
+            <!-- HOME VIEW -->
+            <div class="view" id="view-home" data-view="home">
+
+                <section class="home-hero" aria-labelledby="home-title">
+                    <div class="home-hero__text">
+                        <p class="home-greeting" id="home-greeting">Welcome</p>
+                        <h2 id="home-title">Welcome to <span class="home-brand">Net<span>Sentry</span>!</span></h2>
+                        <p class="home-tagline">Analyze. Detect. Secure.</p>
+                        <p class="home-lead">Upload a packet capture and get plain-language alerts: what happened, how serious it is, and what to do next.</p>
+                        <div class="home-cta">
+                            <a class="button button--primary home-cta__main" href="#analysis">Start Analysis &rarr;</a>
+                            <a class="button--ghost" href="#dashboard">Open dashboard</a>
+                        </div>
+                        <p class="home-last" id="home-last" hidden>
+                            <span id="home-last-text"></span>
+                            <button type="button" class="link-btn" id="home-last-open">Open it</button>
+                        </p>
+                    </div>
+                    <div class="home-hero__art" aria-hidden="true">
+                        <svg viewBox="0 0 360 300" class="home-shield" focusable="false">
+                            <defs>
+                                <linearGradient id="hs-stroke" x1="0" y1="0" x2="1" y2="1">
+                                    <stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#2563eb"/>
+                                </linearGradient>
+                                <radialGradient id="hs-glow" cx="50%" cy="50%" r="50%">
+                                    <stop offset="0" stop-color="#38bdf8" stop-opacity=".45"/><stop offset="1" stop-color="#38bdf8" stop-opacity="0"/>
+                                </radialGradient>
+                            </defs>
+                            <circle cx="180" cy="140" r="130" fill="url(#hs-glow)"/>
+                            <ellipse class="home-ring" cx="180" cy="262" rx="120" ry="20" fill="none" stroke="#38bdf8" stroke-opacity=".35"/>
+                            <ellipse class="home-ring home-ring--2" cx="180" cy="262" rx="80" ry="12" fill="none" stroke="#38bdf8" stroke-opacity=".5"/>
+                            <path d="M180 32 276 68v78c0 62-40 98-96 122-56-24-96-60-96-122V68z" fill="rgba(37,99,235,.16)" stroke="url(#hs-stroke)" stroke-width="5" stroke-linejoin="round"/>
+                            <path d="M180 56 256 84v62c0 48-30 78-76 98-46-20-76-50-76-98V84z" fill="none" stroke="#38bdf8" stroke-opacity=".5" stroke-width="2"/>
+                            <rect x="146" y="118" width="68" height="54" rx="9" fill="url(#hs-stroke)"/>
+                            <path d="M158 118v-14a22 22 0 0 1 44 0v14" fill="none" stroke="url(#hs-stroke)" stroke-width="8" stroke-linecap="round"/>
+                            <circle cx="180" cy="140" r="7" fill="#0b1226"/><rect x="177" y="143" width="6" height="16" rx="3" fill="#0b1226"/>
+                        </svg>
+                    </div>
+                </section>
+
+                <div class="home-grid">
+
+                    <section class="home-card home-card--wide" aria-labelledby="steps-title">
+                        <h3 id="steps-title">How to get started?</h3>
+                        <p class="home-card__sub">Follow these four simple steps to analyse your network data:</p>
+                        <ol class="home-steps">
+                            <li><span class="home-icon home-icon--blue"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M7 18a4 4 0 0 1-.5-7.97A5.5 5.5 0 0 1 17 8.5a4.5 4.5 0 0 1 .5 9.5H7z"/><path d="M12 17v-6M9.5 13.5 12 11l2.5 2.5"/></svg></span><strong>1. Upload</strong><span>Choose a PCAP or PCAPNG file</span></li>
+                            <li><span class="home-icon home-icon--indigo"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.2-4.2"/></svg></span><strong>2. Analyze</strong><span>NetSentry checks the traffic against its rules</span></li>
+                            <li><span class="home-icon home-icon--green"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 20V12M12 20V5M19 20v-9"/></svg></span><strong>3. View results</strong><span>Read each alert with its evidence</span></li>
+                            <li><span class="home-icon home-icon--teal"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3 5 6v5c0 4.5 3 8.2 7 10 4-1.8 7-5.5 7-10V6l-7-3z"/><path d="m9 12 2.2 2.2L15.5 10"/></svg></span><strong>4. Stay secure</strong><span>Act on the recommended steps</span></li>
+                        </ol>
+                    </section>
+
+                    <section class="home-card" aria-labelledby="why-title">
+                        <h3 id="why-title">Why network analysis matters</h3>
+                        <p class="home-card__sub">Networks face constant threats, from scanning and password guessing to traffic floods. Analysing a capture helps you:</p>
+                        <ul class="home-checks">
+                            <li>Spot attacks such as port scans, brute force and SYN floods</li>
+                            <li>Notice suspicious or unusual activity early</li>
+                            <li>Know what to do about each finding</li>
+                        </ul>
+                    </section>
+
+                    <section class="home-card" aria-labelledby="about-title">
+                        <h3 id="about-title">About NetSentry</h3>
+                        <p class="home-card__sub">NetSentry is a rule-based network intrusion detection system. It reads a PCAP file, applies clear threshold rules, and explains every alert in plain language. It uses no black-box AI, so every result can be checked.</p>
+                        <a class="button--ghost" href="#analysis">See what it detects</a>
+                    </section>
+
+                    <section class="home-card home-card--wide" aria-labelledby="features-title">
+                        <h3 id="features-title">Key features</h3>
+                        <ul class="home-features">
+                            <li><span class="home-icon home-icon--blue"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12h4l2-6 4 12 2-6h6"/></svg></span><strong>Detect multiple attacks</strong><span>Scans, floods, brute force, ARP spoofing and more</span></li>
+                            <li><span class="home-icon home-icon--indigo"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg></span><strong>Detailed reports</strong><span>Download CSV or JSON, or save as PDF</span></li>
+                            <li><span class="home-icon home-icon--amber"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3 4 7v5c0 4.2 3.2 7.6 8 9 4.8-1.4 8-4.8 8-9V7l-8-4z"/><path d="M12 8v5M12 16.2v.1"/></svg></span><strong>Severity levels</strong><span>Critical, High, Medium and Low at a glance</span></li>
+                            <li><span class="home-icon home-icon--teal"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></span><strong>View history</strong><span>Reopen your recent analyses</span></li>
+                        </ul>
+                    </section>
+
+                </div>
+
+                <p class="home-banner">A safer network. <span>A more secure you.</span></p>
+            </div>
+
+            <!-- DASHBOARD VIEW -->
+            <div class="view" id="view-dashboard" data-view="dashboard" hidden>
+
             <!-- DASHBOARD INTRO -->
-            <section class="dashboard-intro" id="upload-card" aria-labelledby="welcome-title">
+            <section class="dashboard-intro" id="upload-card" data-dropzone aria-labelledby="welcome-title">
 
                 <div>
                     <h2 id="welcome-title">Analysis overview</h2>
                     <p>Review results from uploaded packet capture files. You can also drop a .pcap file anywhere in this box.</p>
+                    <span class="panel__tag" id="custom-thresholds-tag" hidden>Custom thresholds active</span>
                 </div>
 
                 <a class="button button--primary" href="#" id="upload-pcap-button">
@@ -382,6 +473,164 @@
                 </article>
 
             </section>
+
+            </div>
+            <!-- END DASHBOARD VIEW -->
+
+
+            <!-- PCAP ANALYSIS VIEW -->
+            <div class="view" id="view-analysis" data-view="analysis" hidden>
+                <div class="view-stack">
+
+                    <section class="panel" data-dropzone aria-labelledby="analysis-title">
+                        <div class="panel__header">
+                            <div>
+                                <h2 id="analysis-title">Upload a capture</h2>
+                                <p>Choose a packet capture, or drop it into the box below.</p>
+                            </div>
+                            <span class="panel__tag" id="custom-thresholds-tag-2" hidden>Custom thresholds active</span>
+                        </div>
+                        <div class="dropbox">
+                            <p class="dropbox__title">Drop a .pcap, .pcapng or .cap file here</p>
+                            <p class="dropbox__sub">Up to 200 MB. The file is deleted from the server right after analysis.</p>
+                            <button type="button" class="button button--primary" data-action="upload">Choose file</button>
+                        </div>
+                    </section>
+
+                    <section class="panel" aria-labelledby="how-title">
+                        <div class="panel__header">
+                            <div>
+                                <h2 id="how-title">How the analysis works</h2>
+                                <p>Every step is a plain rule, so every alert can be explained.</p>
+                            </div>
+                        </div>
+                        <ol class="steps">
+                            <li><strong>Upload.</strong> The file type, size and header are checked first.</li>
+                            <li><strong>Read.</strong> Packets are read one by one, so large files do not fill the memory.</li>
+                            <li><strong>Detect.</strong> Each rule counts packets in a short time window and compares the count with its threshold.</li>
+                            <li><strong>Explain.</strong> Each alert gets a severity, evidence, a plain explanation and an action.</li>
+                        </ol>
+                    </section>
+
+                    <section class="panel" aria-labelledby="rules-title">
+                        <div class="panel__header">
+                            <div>
+                                <h2 id="rules-title">What NetSentry looks for</h2>
+                                <p>The trigger values below are the ones used for your next upload.</p>
+                            </div>
+                            <a class="text-link" href="#settings">Change thresholds</a>
+                        </div>
+                        <div class="table-wrapper">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Detection</th>
+                                        <th scope="col">What it means</th>
+                                        <th scope="col">Trigger</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="rules-body">
+                                    <tr class="empty-row"><td colspan="3">Loading rules...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+
+                </div>
+            </div>
+
+
+            <!-- REPORTS VIEW -->
+            <div class="view" id="view-reports" data-view="reports" hidden>
+                <article class="panel" id="report-panel">
+                    <div class="panel__header">
+                        <div>
+                            <h2>Analysis report</h2>
+                            <p id="report-subtitle">Analyse a capture to see its report here.</p>
+                        </div>
+                        <div class="panel__actions no-print" id="report-actions" hidden>
+                            <button type="button" class="button--ghost" id="report-csv">Download CSV</button>
+                            <button type="button" class="button--ghost" id="report-json">Download JSON</button>
+                            <button type="button" class="button button--primary" id="report-print">Print / Save as PDF</button>
+                        </div>
+                    </div>
+
+                    <p class="empty-state" id="report-empty">
+                        No analysis to report yet. <a class="text-link" href="#analysis">Upload a PCAP</a> first.
+                    </p>
+
+                    <div id="report-body" hidden>
+                        <dl class="report-meta" id="report-meta"></dl>
+                        <div class="table-wrapper">
+                            <table id="report-table">
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Severity</th>
+                                        <th scope="col">Attack</th>
+                                        <th scope="col">Source</th>
+                                        <th scope="col">Destination</th>
+                                        <th scope="col">What happened</th>
+                                        <th scope="col">What to do</th>
+                                        <th scope="col">MITRE</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="report-alerts-body"></tbody>
+                            </table>
+                        </div>
+                        <p class="report-note">A detection is a pattern in the traffic, not proof of an attack. Check the evidence before acting.</p>
+                    </div>
+                </article>
+            </div>
+
+
+            <!-- HISTORY VIEW -->
+            <div class="view" id="view-history" data-view="history" hidden>
+                <article class="panel">
+                    <div class="panel__header">
+                        <div>
+                            <h2>Past analyses</h2>
+                            <p id="history-note">Saved in this browser only.</p>
+                        </div>
+                        <button type="button" class="button--ghost" id="history-clear" hidden>Clear all</button>
+                    </div>
+                    <div class="table-wrapper">
+                        <table id="history-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">When</th>
+                                    <th scope="col">File</th>
+                                    <th scope="col">Verdict</th>
+                                    <th scope="col">Alerts</th>
+                                    <th scope="col">Packets</th>
+                                    <th scope="col">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="history-body"></tbody>
+                        </table>
+                    </div>
+                </article>
+            </div>
+
+
+            <!-- SETTINGS VIEW -->
+            <div class="view" id="view-settings" data-view="settings" hidden>
+                <article class="panel">
+                    <div class="panel__header">
+                        <div>
+                            <h2>Detection thresholds</h2>
+                            <p>Lower values catch more but raise more false alarms. Changes apply to your next upload.</p>
+                        </div>
+                    </div>
+                    <form id="settings-form" novalidate>
+                        <div class="settings-fields" id="settings-fields">Loading settings...</div>
+                        <div class="form-actions">
+                            <button type="submit" class="button button--primary">Save changes</button>
+                            <button type="button" class="button--ghost" id="settings-reset">Reset to defaults</button>
+                        </div>
+                        <p class="form-message" id="settings-message" role="status"></p>
+                    </form>
+                </article>
+            </div>
 
 
             <!-- FOOTER -->

@@ -6,6 +6,7 @@ NIDS - PCAP based Network Intrusion Detection (Flask)
 - Run:  pip install flask scapy   ->   python app.py   ->   http://127.0.0.1:5000/
 """
 
+import json
 import math
 import os
 import struct
@@ -43,6 +44,58 @@ SUSPICIOUS_PORTS = {4444: "Metasploit default", 1337: "Common backdoor", 31337: 
 
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
+# What the Settings page may change: label, help text, allowed range. Anything outside is refused.
+THRESHOLD_META = {
+    "portscan_ports":      {"group": "Scans", "label": "Port scan: different ports", "type": "int", "min": 5, "max": 1000, "step": 1,
+                            "help": "One source sends SYN packets to this many different ports on one target."},
+    "hostscan_hosts":      {"group": "Scans", "label": "Host sweep: different hosts", "type": "int", "min": 5, "max": 1000, "step": 1,
+                            "help": "One source probes the same port on this many different hosts."},
+    "icmp_sweep_hosts":    {"group": "Scans", "label": "Ping sweep: different hosts", "type": "int", "min": 3, "max": 1000, "step": 1,
+                            "help": "One source pings this many different hosts."},
+    "syn_flood":           {"group": "Floods", "label": "SYN flood: SYN packets", "type": "int", "min": 20, "max": 100000, "step": 10,
+                            "help": "This many SYN packets to one destination."},
+    "syn_flood_ack_ratio": {"group": "Floods", "label": "SYN flood: reply ratio", "type": "float", "min": 0.01, "max": 1.0, "step": 0.01,
+                            "help": "It is a flood only if SYN-ACK replies / SYN packets is below this."},
+    "icmp_flood":          {"group": "Floods", "label": "ICMP flood: echo requests", "type": "int", "min": 20, "max": 100000, "step": 10,
+                            "help": "This many ICMP echo requests from one source."},
+    "udp_flood":           {"group": "Floods", "label": "UDP flood: packets", "type": "int", "min": 50, "max": 1000000, "step": 50,
+                            "help": "This many UDP packets for one source and destination."},
+    "bruteforce_attempts": {"group": "Login attacks", "label": "Brute force: connection attempts", "type": "int", "min": 3, "max": 1000, "step": 1,
+                            "help": "This many new connections to one login service (SSH, FTP, RDP, ...)."},
+    "dns_long_query":      {"group": "DNS", "label": "DNS tunnelling: long name length", "type": "int", "min": 20, "max": 255, "step": 1,
+                            "help": "A DNS name at least this long counts as a long query."},
+    "dns_long_count":      {"group": "DNS", "label": "DNS tunnelling: long queries", "type": "int", "min": 2, "max": 1000, "step": 1,
+                            "help": "Alert when this many long queries are seen."},
+    "dns_query_rate":      {"group": "DNS", "label": "High DNS volume: queries", "type": "int", "min": 20, "max": 100000, "step": 10,
+                            "help": "Total DNS queries from one source."},
+    "dns_high_entropy":    {"group": "DNS", "label": "Random-looking names: entropy", "type": "float", "min": 2.0, "max": 5.0, "step": 0.1,
+                            "help": "Higher means more random. Normal names score about 2.5 to 3.5."},
+}
+
+
+def parse_thresholds(raw):
+    """Turn the 'thresholds' form field into a safe dict. Returns (overrides, error_message)."""
+    if not raw:
+        return {}, None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None, "The threshold settings are not valid JSON."
+    if not isinstance(data, dict):
+        return None, "The threshold settings must be an object."
+
+    out = {}
+    for key, value in data.items():
+        meta = THRESHOLD_META.get(key)
+        if meta is None:
+            return None, f"Unknown threshold: {key}."
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return None, f"{meta['label']} must be a number."
+        if not meta["min"] <= value <= meta["max"]:
+            return None, f"{meta['label']} must be between {meta['min']} and {meta['max']}."
+        out[key] = int(round(value)) if meta["type"] == "int" else float(value)
+    return out, None
+
 
 def entropy(s: str) -> float:
     if not s:
@@ -58,7 +111,8 @@ def alert(sev, atype, src, dst, desc, count=1, mitre=""):
 
 
 # ----------------------------- Core analysis -----------------------------
-def analyze_pcap(path: str) -> dict:
+def analyze_pcap(path: str, overrides=None) -> dict:
+    cfg = {**CFG, **(overrides or {})}  # defaults + this request's custom thresholds
     total = total_bytes = 0
     first_ts = last_ts = None
     proto = Counter()
@@ -172,10 +226,10 @@ def analyze_pcap(path: str) -> dict:
                         q = pkt[DNSQR].qname.decode(errors="ignore").rstrip(".")
                     except Exception:
                         q = ""
-                    if len(q) >= CFG["dns_long_query"]:
+                    if len(q) >= cfg["dns_long_query"]:
                         dns_long[src].append(q)
                     first_label = q.split(".")[0]
-                    if len(first_label) >= 20 and entropy(first_label) >= CFG["dns_high_entropy"]:
+                    if len(first_label) >= 20 and entropy(first_label) >= cfg["dns_high_entropy"]:
                         dns_entropy_hits[src] += 1
 
             # ---- ICMP ----
@@ -192,27 +246,27 @@ def analyze_pcap(path: str) -> dict:
 
     for src, dsts in syn_ports.items():
         for dst, ports in dsts.items():
-            if len(ports) >= CFG["portscan_ports"]:
+            if len(ports) >= cfg["portscan_ports"]:
                 alerts.append(alert("high", "Port Scan", src, dst,
                                     f"{src} sent SYN packets to {len(ports)} different ports on {dst}",
                                     len(ports), "T1046 Network Service Discovery"))
     for src, ports in syn_hosts.items():
         for port, hosts in ports.items():
-            if len(hosts) >= CFG["hostscan_hosts"]:
+            if len(hosts) >= cfg["hostscan_hosts"]:
                 alerts.append(alert("medium", "Host Sweep (TCP)", src, f"{len(hosts)} hosts",
                                     f"{src} probed {len(hosts)} different hosts on port {port}",
                                     len(hosts), "T1046 Network Service Discovery"))
 
     for dst, n in syn_to_dst.items():
-        if n >= CFG["syn_flood"]:
+        if n >= cfg["syn_flood"]:
             ratio = synack_from.get(dst, 0) / n
-            if ratio < CFG["syn_flood_ack_ratio"]:
+            if ratio < cfg["syn_flood_ack_ratio"]:
                 alerts.append(alert("critical", "SYN Flood (DoS)", "multiple", dst,
                                     f"{dst} received {n} SYN packets, SYN-ACK ratio only {ratio:.0%}",
                                     n, "T1499 Endpoint DoS"))
 
     for (src, dst, port), n in syn_conn.items():
-        if port in BRUTE_SERVICES and n >= CFG["bruteforce_attempts"]:
+        if port in BRUTE_SERVICES and n >= cfg["bruteforce_attempts"]:
             svc = BRUTE_SERVICES[port]
             alerts.append(alert("high", f"Brute Force ({svc})", src, dst,
                                 f"{src} made {n} connection attempts to {dst}:{port} ({svc})",
@@ -226,17 +280,17 @@ def analyze_pcap(path: str) -> dict:
                                     n, "T1046"))
 
     for src, hosts in icmp_hosts.items():
-        if len(hosts) >= CFG["icmp_sweep_hosts"]:
+        if len(hosts) >= cfg["icmp_sweep_hosts"]:
             alerts.append(alert("medium", "ICMP Ping Sweep", src, f"{len(hosts)} hosts",
                                 f"{src} pinged {len(hosts)} different hosts",
                                 len(hosts), "T1018 Remote System Discovery"))
     for src, n in icmp_count.items():
-        if n >= CFG["icmp_flood"]:
+        if n >= cfg["icmp_flood"]:
             alerts.append(alert("high", "ICMP Flood", src, "-",
                                 f"{n} ICMP echo requests from {src}", n, "T1498 Network DoS"))
 
     for (src, dst), n in udp_count.items():
-        if n >= CFG["udp_flood"]:
+        if n >= cfg["udp_flood"]:
             alerts.append(alert("high", "UDP Flood", src, dst,
                                 f"{n} UDP packets from {src} to {dst}", n, "T1498 Network DoS"))
 
@@ -247,17 +301,17 @@ def analyze_pcap(path: str) -> dict:
                                 len(macs), "T1557.002 ARP Cache Poisoning"))
 
     for src, qs in dns_long.items():
-        if len(qs) >= CFG["dns_long_count"]:
+        if len(qs) >= cfg["dns_long_count"]:
             alerts.append(alert("high", "DNS Tunneling suspected", src, "DNS server",
                                 f"{len(qs)} very long DNS queries (e.g. {qs[0][:60]}...)",
                                 len(qs), "T1071.004 DNS"))
     for src, n in dns_entropy_hits.items():
-        if n >= CFG["dns_long_count"]:
+        if n >= cfg["dns_long_count"]:
             alerts.append(alert("medium", "DGA / Random DNS names", src, "DNS server",
                                 f"{n} random-looking (high entropy) subdomains",
                                 n, "T1568.002 DGA"))
     for src, n in dns_total.items():
-        if n >= CFG["dns_query_rate"]:
+        if n >= cfg["dns_query_rate"]:
             alerts.append(alert("low", "High DNS volume", src, "DNS server",
                                 f"{src} sent {n} DNS queries", n, "T1071.004"))
 
@@ -363,6 +417,12 @@ def dashboard():  # keep the name 'dashboard': the HTML uses url_for('dashboard'
     return render_template("dashboard.html")
 
 
+@app.route("/config")
+def config():
+    """Default thresholds + the allowed ranges, so the Settings page is always in sync with this file."""
+    return jsonify({"defaults": CFG, "meta": THRESHOLD_META})
+
+
 @app.route("/health")
 def health():
     return jsonify({"status": "ok", "version": APP_VERSION})
@@ -378,6 +438,10 @@ def analyze():
     if ext not in ALLOWED_EXT:
         return jsonify({"error": "Only .pcap / .pcapng / .cap files are allowed."}), 400
 
+    overrides, bad = parse_thresholds(request.form.get("thresholds"))
+    if bad:
+        return jsonify({"error": bad}), 400
+
     fd, tmp_path = tempfile.mkstemp(suffix=ext)
     os.close(fd)
     try:
@@ -392,14 +456,16 @@ def analyze():
             std_path = tmp_path + ".std"
             try:
                 convert_modified_pcap(tmp_path, std_path, endian)
-                result = analyze_pcap(std_path)
+                result = analyze_pcap(std_path, overrides)
             finally:
                 if os.path.exists(std_path):
                     os.remove(std_path)
         else:
-            result = analyze_pcap(tmp_path)
+            result = analyze_pcap(tmp_path, overrides)
 
         result["filename"] = f.filename
+        result["thresholds"] = {**CFG, **overrides}
+        result["custom_thresholds"] = bool(overrides)
         return jsonify(result)
     except Exception as e:  # corrupt / unsupported capture
         return jsonify({"error": f"Could not parse the PCAP: {e}"}), 422

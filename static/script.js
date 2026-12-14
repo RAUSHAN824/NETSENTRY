@@ -488,8 +488,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Filled in by the dashboard-controls section at the bottom of this file.
   let onResultsRendered = () => {};
+  // Returns the custom thresholds saved on the Settings page (or null for defaults).
+  let thresholdProvider = () => null;
 
-  const renderResults = (data) => {
+  const renderResults = (data, opts = {}) => {
     const s = data.summary;
 
     setStat("Total Traffic", fmtBytes(s.total_bytes));
@@ -509,8 +511,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const footer = findByText("No PCAP analysis selected");
     if (footer) footer.textContent = `Analyzed: ${data.filename}`;
 
-    setStatus(`Analysis complete — ${s.verdict}`);
-    onResultsRendered(data);
+    setStatus(`${opts.fromHistory ? "Loaded from history" : "Analysis complete"} — ${s.verdict}`);
+    onResultsRendered(data, opts);
   };
 
   // ------------------------------------------------------- loading and errors
@@ -573,6 +575,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const formData = new FormData();
     formData.append("pcap", file);
+    const custom = thresholdProvider();
+    if (custom) formData.append("thresholds", JSON.stringify(custom));
 
     try {
       const response = await fetch("/analyze", { method: "POST", body: formData });
@@ -984,8 +988,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     // ---------------------------------------------------- drag & drop upload
-    const dropZone = $("upload-card");
-    if (dropZone) {
+    document.querySelectorAll("[data-dropzone]").forEach((dropZone) => {
       ["dragenter", "dragover"].forEach((evt) =>
         dropZone.addEventListener(evt, (e) => {
           e.preventDefault();
@@ -1008,7 +1011,7 @@ document.addEventListener("DOMContentLoaded", () => {
         // The existing change handler validates the file type and starts the analysis.
         pcapInput.dispatchEvent(new Event("change", { bubbles: true }));
       });
-    }
+    });
 
     // ---------------------------------------------------- after every analysis
     onResultsRendered = (data) => {
@@ -1027,5 +1030,557 @@ document.addEventListener("DOMContentLoaded", () => {
     };
 
     applyAlertFilters();
+  })();
+
+  // ================================================================
+  // Pages behind the sidebar: PCAP Analysis, Reports, History, Settings.
+  // Everything here runs in the browser; only /config and /analyze talk to Flask.
+  // ================================================================
+  (() => {
+    const $ = (id) => document.getElementById(id);
+    const VIEWS = {
+      home: "Home",
+      dashboard: "NIDS Dashboard",
+      analysis: "PCAP Analysis",
+      reports: "Reports",
+      history: "History",
+      settings: "Settings",
+    };
+    const HISTORY_KEY = "netsentry.history.v1";
+    const THRESHOLD_KEY = "netsentry.thresholds.v1";
+    const MAX_HISTORY = 10;
+
+    let current = "home";
+    let currentResult = null;
+    let currentAt = null;
+    let configInfo = null;
+    let historyFull = false;
+
+    // Browser storage can be blocked or full, so every access is guarded.
+    const store = {
+      get(key) {
+        try { return JSON.parse(localStorage.getItem(key)); } catch (e) { return null; }
+      },
+      set(key, value) {
+        try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch (e) { return false; }
+      },
+      remove(key) {
+        try { localStorage.removeItem(key); } catch (e) { /* ignore */ }
+      },
+    };
+
+    const style = document.createElement("style");
+    style.textContent = `
+      .view-stack{display:grid;gap:1.25rem}
+      .button--ghost{display:inline-block;font:inherit;color:inherit;background:transparent;text-decoration:none;
+        border:1px solid rgba(148,163,184,.45);border-radius:8px;padding:.5rem 1rem;cursor:pointer}
+      .button--ghost:hover{background:rgba(148,163,184,.12)}
+      .button--ghost:focus-visible,.button:focus-visible{outline:3px solid #ffbf47;outline-offset:2px}
+      .panel__actions{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+      .dropbox{border:2px dashed rgba(148,163,184,.45);border-radius:12px;padding:2rem 1rem;text-align:center}
+      .dropbox.drop-active{border-color:#5b6cff;background:rgba(91,108,255,.08)}
+      .dropbox__title{font-size:1.15rem;font-weight:700;margin:0 0 .35rem}
+      .dropbox__sub{margin:0 0 1rem;opacity:.75}
+      .steps{margin:0;padding-left:1.25rem;display:grid;gap:.6rem}
+      .settings-fields fieldset{border:0;margin:0 0 1.5rem;padding:0}
+      .settings-fields legend{font-weight:700;margin-bottom:.7rem}
+      .settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1rem 1.5rem}
+      .field label{display:block;font-weight:600}
+      .field input{width:100%;box-sizing:border-box;font:inherit;color:inherit;background:transparent;margin:.3rem 0;
+        border:1px solid rgba(148,163,184,.45);border-radius:8px;padding:.45rem .7rem}
+      .field input[aria-invalid="true"]{border-color:#ef4444}
+      .field small{display:block;opacity:.75;line-height:1.4}
+      .field .is-changed{color:#fbbf24;opacity:1}
+      .form-actions{display:flex;gap:.75rem;flex-wrap:wrap}
+      .form-message{min-height:1.4em;margin:.8rem 0 0}
+      .form-message[data-kind="error"]{color:#f87171}
+      .report-meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:.9rem 1.5rem;margin:0 0 1.25rem}
+      .report-meta dt{font-size:.7rem;letter-spacing:.08em;text-transform:uppercase;opacity:.7}
+      .report-meta dd{margin:.15rem 0 0;font-weight:600;word-break:break-word}
+      .report-note{font-size:.85rem;opacity:.75;margin:1rem 0 0}
+      .history-actions{display:flex;gap:.4rem}
+      .history-actions .button--ghost{padding:.25rem .7rem;font-size:.85rem}
+      .history-actions .is-armed{border-color:#ef4444;color:#f87171}
+
+      .home-hero{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr);gap:1.5rem;align-items:center;
+        padding:2rem;margin-bottom:1.25rem;border-radius:16px;border:1px solid rgba(56,189,248,.25);
+        background:radial-gradient(900px 340px at 85% 20%,rgba(37,99,235,.28),transparent 70%),
+                   linear-gradient(135deg,rgba(15,23,42,.6),rgba(8,15,35,.9))}
+      .home-greeting{margin:0 0 .4rem;font-size:.85rem;letter-spacing:.12em;text-transform:uppercase;color:#38bdf8}
+      .home-hero h2{margin:0;font-size:clamp(2rem,4.2vw,3.4rem);line-height:1.05}
+      .home-brand span{color:#38bdf8}
+      .home-tagline{margin:.7rem 0 0;font-size:clamp(1.1rem,2vw,1.6rem);color:#93c5fd}
+      .home-lead{margin:1rem 0 1.4rem;max-width:34rem;line-height:1.55;opacity:.9}
+      .home-cta{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}
+      .home-cta__main{display:inline-block;text-decoration:none;font-size:1.05rem;padding:.8rem 1.6rem;border-radius:999px}
+      .home-last{margin:1.1rem 0 0;font-size:.9rem;opacity:.85}
+      .home-hero__art{display:flex;justify-content:center}
+      .home-shield{width:100%;max-width:360px;height:auto;filter:drop-shadow(0 0 28px rgba(56,189,248,.35))}
+      .home-ring{transform-origin:180px 262px;animation:homePulse 3.2s ease-in-out infinite}
+      .home-ring--2{animation-delay:1.1s}
+      @keyframes homePulse{0%,100%{opacity:.35;transform:scale(.96)}50%{opacity:1;transform:scale(1.04)}}
+      .home-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.25rem}
+      .home-card{padding:1.4rem 1.5rem;border-radius:14px;border:1px solid rgba(148,163,184,.22);
+        background:linear-gradient(160deg,rgba(30,41,82,.42),rgba(12,18,42,.7))}
+      .home-card--wide{grid-column:1/-1}
+      .home-card h3{margin:0 0 .35rem;font-size:1.2rem}
+      .home-card__sub{margin:0 0 1rem;line-height:1.55;opacity:.85}
+      .home-steps,.home-features{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1rem}
+      .home-steps li,.home-features li{display:grid;justify-items:center;text-align:center;gap:.35rem;position:relative}
+      .home-steps li span:last-child,.home-features li span:last-child{font-size:.85rem;opacity:.8;line-height:1.4}
+      .home-steps li:not(:last-child)::after{content:"\\2192";position:absolute;right:-.85rem;top:1.2rem;opacity:.5;font-size:1.2rem}
+      .home-icon{display:grid;place-items:center;width:64px;height:64px;border-radius:50%;margin-bottom:.3rem;
+        border:1px solid currentColor;background:rgba(255,255,255,.04)}
+      .home-icon--blue{color:#38bdf8}.home-icon--indigo{color:#818cf8}.home-icon--green{color:#34d399}
+      .home-icon--teal{color:#2dd4bf}.home-icon--amber{color:#fbbf24}
+      .home-checks{list-style:none;margin:0;padding:0;display:grid;gap:.6rem}
+      .home-checks li{padding-left:1.8rem;position:relative;line-height:1.45}
+      .home-checks li::before{content:"\\2713";position:absolute;left:0;top:0;width:1.25rem;height:1.25rem;border-radius:5px;
+        background:#22c55e;color:#06210f;font-weight:900;font-size:.8rem;display:grid;place-items:center}
+      .home-banner{margin:1.5rem 0 .5rem;text-align:center;font-size:1.25rem;font-weight:700;padding:1rem;border-radius:14px;
+        border:1px solid rgba(56,189,248,.25);background:linear-gradient(90deg,transparent,rgba(37,99,235,.18),transparent)}
+      .home-banner span{color:#38bdf8}
+      @media (max-width:1000px){
+        .home-hero{grid-template-columns:1fr}
+        .home-hero__art{order:-1;max-height:220px}
+        .home-steps,.home-features{grid-template-columns:repeat(2,minmax(0,1fr))}
+        .home-steps li::after{display:none}
+      }
+      @media (max-width:700px){
+        .home-grid{grid-template-columns:1fr}
+        .home-hero{padding:1.25rem}
+        .home-steps,.home-features{grid-template-columns:1fr}
+      }
+      @media (prefers-reduced-motion:reduce){.home-ring{animation:none}}
+      @media print{
+        .sidebar,.topbar,.error-banner,.main-footer,.no-print{display:none !important}
+        body,.dashboard,.main-content,.panel{background:#fff !important;color:#000 !important;box-shadow:none !important;border-color:#ccc !important}
+        .main-content{margin:0 !important;padding:0 !important}
+        .report-meta dd,.report-meta dt,td,th,p,h1,h2{color:#000 !important}
+        .sev-badge{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+        tr{break-inside:avoid}
+      }
+    `;
+    document.head.appendChild(style);
+
+    // ---------------------------------------------------------- small helpers
+    const el = (tag, props = {}, ...children) => {
+      const node = document.createElement(tag);
+      Object.entries(props).forEach(([k, v]) => {
+        if (k === "class") node.className = v;
+        else if (k === "text") node.textContent = v;
+        else node.setAttribute(k, v);
+      });
+      children.forEach((c) => c != null && node.append(c));
+      return node;
+    };
+    const fmtDate = (iso) => {
+      const d = new Date(iso);
+      return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString();
+    };
+    const verdictLevel = (data) => {
+      const sev = (data.summary && data.summary.severity) || {};
+      if ((sev.critical || 0) + (sev.high || 0) > 0) return "critical";
+      return data.summary && data.summary.total_alerts > 0 ? "medium" : "low";
+    };
+    const validResult = (d) => d && d.summary && Array.isArray(d.alerts) && Array.isArray(d.top_talkers);
+
+    // ---------------------------------------------------------- thresholds (Settings)
+    const getOverrides = () => {
+      const saved = store.get(THRESHOLD_KEY);
+      return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+    };
+    thresholdProvider = () => {
+      const o = getOverrides();
+      return Object.keys(o).length ? o : null;
+    };
+
+    const loadConfig = async () => {
+      if (configInfo) return configInfo;
+      const response = await fetch("/config");
+      if (!response.ok) throw new Error("config unavailable");
+      configInfo = await response.json();
+      return configInfo;
+    };
+
+    const refreshCustomTags = () => {
+      const on = Object.keys(getOverrides()).length > 0;
+      ["custom-thresholds-tag", "custom-thresholds-tag-2"].forEach((id) => {
+        const tag = $(id);
+        if (tag) tag.hidden = !on;
+      });
+    };
+
+    const setMessage = (text, kind = "info") => {
+      const box = $("settings-message");
+      if (!box) return;
+      box.textContent = text;
+      box.dataset.kind = kind;
+    };
+
+    async function renderSettings() {
+      const box = $("settings-fields");
+      if (!box) return;
+      let cfg;
+      try {
+        cfg = await loadConfig();
+      } catch (e) {
+        box.textContent = "Could not load the settings. Check that the Flask app is running, then reopen this page.";
+        return;
+      }
+      const overrides = getOverrides();
+      const groups = new Map();
+      Object.entries(cfg.meta).forEach(([key, meta]) => {
+        if (!groups.has(meta.group)) groups.set(meta.group, []);
+        groups.get(meta.group).push(key);
+      });
+
+      box.textContent = "";
+      groups.forEach((keys, group) => {
+        const grid = el("div", { class: "settings-grid" });
+        keys.forEach((key) => {
+          const meta = cfg.meta[key];
+          const def = cfg.defaults[key];
+          const value = key in overrides ? overrides[key] : def;
+          const input = el("input", {
+            type: "number", id: `th-${key}`, name: key, min: meta.min, max: meta.max, step: meta.step, value,
+          });
+          const note = el("small", { text: `Default ${def}. Allowed ${meta.min} to ${meta.max}.` });
+          const changed = el("small", { class: "is-changed", text: "Changed from default" });
+          changed.hidden = value === def;
+          input.addEventListener("input", () => {
+            input.removeAttribute("aria-invalid");
+            changed.hidden = Number(input.value) === def;
+          });
+          grid.append(el("div", { class: "field" },
+            el("label", { for: `th-${key}`, text: meta.label }), input,
+            el("small", { text: meta.help }), note, changed));
+        });
+        box.append(el("fieldset", {}, el("legend", { text: group }), grid));
+      });
+    }
+
+    $("settings-form")?.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (!configInfo) return;
+      const next = {};
+      let firstBad = null;
+      Object.entries(configInfo.meta).forEach(([key, meta]) => {
+        const input = $(`th-${key}`);
+        if (!input) return;
+        const value = Number(input.value);
+        const bad = input.value.trim() === "" || !Number.isFinite(value) || value < meta.min || value > meta.max;
+        if (bad) {
+          input.setAttribute("aria-invalid", "true");
+          if (!firstBad) firstBad = { input, meta };
+          return;
+        }
+        if (value !== configInfo.defaults[key]) next[key] = meta.type === "int" ? Math.round(value) : value;
+      });
+      if (firstBad) {
+        setMessage(`${firstBad.meta.label} must be between ${firstBad.meta.min} and ${firstBad.meta.max}.`, "error");
+        firstBad.input.focus();
+        return;
+      }
+      if (!store.set(THRESHOLD_KEY, next)) {
+        setMessage("Could not save: browser storage is blocked or full.", "error");
+        return;
+      }
+      refreshCustomTags();
+      renderSettings();
+      const n = Object.keys(next).length;
+      setMessage(n ? `Saved. ${n} custom threshold${n === 1 ? "" : "s"} will be used for your next upload.`
+                   : "Saved. All thresholds are at their defaults.", "ok");
+    });
+
+    $("settings-reset")?.addEventListener("click", () => {
+      store.remove(THRESHOLD_KEY);
+      refreshCustomTags();
+      renderSettings();
+      setMessage("Thresholds reset to the defaults.", "ok");
+    });
+
+    // ---------------------------------------------------------- PCAP Analysis: rules table
+    const RULES = [
+      ["Port scan", "One source probes many ports on one target.", (c) => `${c.portscan_ports}+ different ports`],
+      ["Host sweep", "One source probes the same port on many hosts.", (c) => `${c.hostscan_hosts}+ different hosts`],
+      ["Ping sweep", "One source pings many hosts to see who is alive.", (c) => `${c.icmp_sweep_hosts}+ different hosts`],
+      ["SYN flood", "Many connection requests, almost none completed.",
+        (c) => `${c.syn_flood}+ SYN packets, under ${Math.round(c.syn_flood_ack_ratio * 100)}% answered`],
+      ["ICMP / UDP flood", "A burst of packets to overload one target.", (c) => `${c.icmp_flood}+ ICMP or ${c.udp_flood}+ UDP packets`],
+      ["Brute force", "Repeated logins to one service such as SSH or RDP.", (c) => `${c.bruteforce_attempts}+ attempts`],
+      ["DNS tunnelling", "Very long DNS names used to hide data.", (c) => `${c.dns_long_count}+ names of ${c.dns_long_query}+ characters`],
+      ["Random DNS names", "Machine-generated domain names (malware).", (c) => `Randomness score ${c.dns_high_entropy} or more`],
+      ["High DNS volume", "One device sends a huge number of DNS requests.", (c) => `${c.dns_query_rate}+ queries`],
+      ["ARP spoofing", "One IP address claimed by two devices.", () => "Built in: one IP, two MAC addresses"],
+      ["Cleartext credentials", "A password sent without encryption.", () => "Built in: FTP, Telnet and similar logins"],
+      ["Suspicious ports", "Ports used by known backdoors.", () => "Built in: fixed list of ports"],
+      ["Stealth scans", "Scans using unusual TCP flags (NULL, FIN, Xmas).", () => "Built in: flag patterns"],
+    ];
+
+    async function renderRules() {
+      const body = $("rules-body");
+      if (!body) return;
+      let cfg;
+      try {
+        cfg = await loadConfig();
+      } catch (e) {
+        body.textContent = "";
+        const row = el("tr", { class: "empty-row" }, el("td", { colspan: 3, text: "Could not load the rules. Check that the Flask app is running." }));
+        body.append(row);
+        return;
+      }
+      const values = { ...cfg.defaults, ...getOverrides() };
+      body.textContent = "";
+      RULES.forEach(([name, what, trigger]) => {
+        body.append(el("tr", {}, el("td", { text: name }), el("td", { text: what }), el("td", { text: trigger(values) })));
+      });
+    }
+
+    // ---------------------------------------------------------- History
+    const loadHistory = () => {
+      const h = store.get(HISTORY_KEY);
+      return Array.isArray(h) ? h.filter((e) => e && e.id && e.at) : [];
+    };
+
+    function saveToHistory(data, at) {
+      const entry = {
+        id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+        at,
+        name: data.filename || "capture",
+        verdict: data.summary.verdict,
+        level: verdictLevel(data),
+        alerts: data.summary.total_alerts,
+        packets: data.summary.total_packets,
+        data,
+      };
+      const list = [entry, ...loadHistory()].slice(0, MAX_HISTORY);
+      historyFull = false;
+      while (!store.set(HISTORY_KEY, list)) {
+        if (list.length <= 1) { historyFull = true; break; } // even one result does not fit
+        list.pop();                                          // drop the oldest and try again
+      }
+    }
+
+    let clearArmed = false;
+    let clearTimer = null;
+
+    function renderHistory() {
+      const body = $("history-body");
+      const clearBtn = $("history-clear");
+      if (!body) return;
+      const list = loadHistory();
+      body.textContent = "";
+      if (clearBtn) clearBtn.hidden = list.length === 0;
+      const note = $("history-note");
+      if (note) {
+        note.textContent = historyFull
+          ? "The last result could not be saved because browser storage is full. Clear some history."
+          : "Saved in this browser only (latest 10 analyses). Only the results are kept, never the capture file.";
+      }
+
+      if (!list.length) {
+        body.append(el("tr", { class: "empty-row" },
+          el("td", { colspan: 6 }, "No analyses yet. ", el("a", { href: "#analysis", text: "Upload a PCAP" }), " to start.")));
+        return;
+      }
+
+      list.forEach((entry) => {
+        const badge = el("span", { class: `sev-badge sev-badge--${["critical", "medium", "low"].includes(entry.level) ? entry.level : "low"}`, text: entry.verdict || "—" });
+        const open = el("button", { type: "button", class: "button--ghost", "aria-label": `Open ${entry.name}`, text: "Open" });
+        const del = el("button", { type: "button", class: "button--ghost", "aria-label": `Delete ${entry.name}`, text: "Delete" });
+        open.addEventListener("click", () => {
+          if (!validResult(entry.data)) {
+            announceLive("This saved result is damaged and cannot be opened.");
+            return;
+          }
+          renderResults(entry.data, { fromHistory: true, at: entry.at });
+          navigate("dashboard");
+        });
+        del.addEventListener("click", () => {
+          store.set(HISTORY_KEY, loadHistory().filter((e) => e.id !== entry.id));
+          renderHistory();
+        });
+        body.append(el("tr", {},
+          el("td", { text: fmtDate(entry.at) }), el("td", { text: entry.name }), el("td", {}, badge),
+          el("td", { text: String(entry.alerts) }), el("td", { text: Number(entry.packets || 0).toLocaleString() }),
+          el("td", {}, el("div", { class: "history-actions" }, open, del))));
+      });
+    }
+
+    $("history-clear")?.addEventListener("click", (event) => {
+      const btn = event.currentTarget;
+      if (!clearArmed) {                      // two clicks needed, so one slip does not wipe everything
+        clearArmed = true;
+        btn.textContent = "Click again to confirm";
+        btn.classList.add("is-armed");
+        clearTimer = setTimeout(() => disarmClear(btn), 4000);
+        return;
+      }
+      disarmClear(btn);
+      store.remove(HISTORY_KEY);
+      renderHistory();
+    });
+    function disarmClear(btn) {
+      clearArmed = false;
+      clearTimeout(clearTimer);
+      btn.textContent = "Clear all";
+      btn.classList.remove("is-armed");
+    }
+
+    function announceLive(message) {
+      const live = $("status-live");
+      if (live) live.textContent = message;
+      setStatus(message);
+    }
+
+    // ---------------------------------------------------------- Reports
+    const csvCell = (value) => {
+      let text = String(value == null ? "" : value);
+      if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;          // stop spreadsheet formula injection
+      return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    };
+
+    const buildCsv = (data) => {
+      const head = ["Severity", "Attack type", "Source", "Destination", "Events", "MITRE", "What happened", "What to do"];
+      const rows = data.alerts.map((a) => [
+        SEV_LABEL[a.severity] || a.severity, a.type, a.src, a.dst, a.count, a.mitre, a.description, helpFor(a.type).action,
+      ]);
+      return "﻿" + [head, ...rows].map((r) => r.map(csvCell).join(",")).join("\r\n");
+    };
+
+    const download = (name, text, type) => {
+      const url = URL.createObjectURL(new Blob([text], { type }));
+      const a = el("a", { href: url, download: name });
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+    const fileStem = () => {
+      const base = String((currentResult && currentResult.filename) || "report").replace(/\.[^.]*$/, "").replace(/[^\w-]+/g, "_").slice(0, 40);
+      return `netsentry-${base || "report"}`;
+    };
+
+    function renderReport() {
+      const has = Boolean(currentResult);
+      $("report-empty").hidden = has;
+      $("report-body").hidden = !has;
+      $("report-actions").hidden = !has;
+      $("report-subtitle").textContent = has
+        ? `${currentResult.filename} · analysed ${fmtDate(currentAt)}`
+        : "Analyse a capture to see its report here.";
+      if (!has) return;
+
+      const data = currentResult;
+      const s = data.summary;
+      const sev = s.severity || {};
+      const custom = data.custom_thresholds ? "Custom thresholds used" : "Default thresholds";
+      const items = [
+        ["File", data.filename], ["Analysed", fmtDate(currentAt)], ["Verdict", s.verdict],
+        ["Packets", Number(s.total_packets).toLocaleString()], ["Traffic", fmtBytes(s.total_bytes)],
+        ["Unique sources", String(s.unique_sources)],
+        ["Alerts", `${s.total_alerts} (${sev.critical || 0} critical, ${sev.high || 0} high, ${sev.medium || 0} medium, ${sev.low || 0} low)`],
+        ["Thresholds", custom],
+      ];
+      const meta = $("report-meta");
+      meta.textContent = "";
+      items.forEach(([k, v]) => meta.append(el("div", {}, el("dt", { text: k }), el("dd", { text: v }))));
+
+      const body = $("report-alerts-body");
+      body.textContent = "";
+      if (!data.alerts.length) {
+        body.append(el("tr", { class: "empty-row" }, el("td", { colspan: 7, text: "No threats were detected in this capture." })));
+        return;
+      }
+      data.alerts.forEach((a) => {
+        body.append(el("tr", {},
+          el("td", {}, makeBadge(a.severity)), el("td", { text: a.type }), el("td", { text: a.src }), el("td", { text: a.dst }),
+          el("td", { text: a.description }), el("td", { text: helpFor(a.type).action }), el("td", { text: a.mitre || "—" })));
+      });
+    }
+
+    $("report-csv")?.addEventListener("click", () => {
+      if (currentResult) download(`${fileStem()}.csv`, buildCsv(currentResult), "text/csv;charset=utf-8");
+    });
+    $("report-json")?.addEventListener("click", () => {
+      if (currentResult) download(`${fileStem()}.json`, JSON.stringify(currentResult, null, 2), "application/json");
+    });
+    $("report-print")?.addEventListener("click", () => window.print());
+
+    // ---------------------------------------------------------- Home
+    const greetingFor = (hour) => (hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening");
+
+    function renderHome() {
+      const greeting = $("home-greeting");
+      if (greeting) greeting.textContent = `${greetingFor(new Date().getHours())} \u00b7 glad you are here`;
+
+      // Returning visitors get a shortcut to their latest result.
+      const last = loadHistory().find((e) => validResult(e.data));
+      const line = $("home-last");
+      if (!line) return;
+      line.hidden = !last;
+      if (last) {
+        $("home-last-text").textContent = `Last analysis: ${last.name} \u00b7 ${last.verdict || "done"} \u00b7 ${fmtDate(last.at)}.`;
+        $("home-last-open").onclick = () => {
+          renderResults(last.data, { fromHistory: true, at: last.at });
+          navigate("dashboard");
+        };
+      }
+    }
+
+    // ---------------------------------------------------------- router
+    function route() {
+      const requested = (location.hash || "").slice(1);
+      current = VIEWS[requested] ? requested : "home";
+
+      document.querySelectorAll(".view[data-view]").forEach((section) => {
+        section.hidden = section.dataset.view !== current;
+      });
+      document.querySelectorAll(".nav-link[data-view]").forEach((link) => {
+        const active = link.dataset.view === current;
+        link.classList.toggle("nav-link--active", active);
+        if (active) link.setAttribute("aria-current", "page");
+        else link.removeAttribute("aria-current");
+      });
+
+      const title = $("view-title");
+      if (title) {
+        title.textContent = VIEWS[current];
+        document.title = `${VIEWS[current]} · NetSentry`;
+      }
+      if (current === "home") renderHome();
+      if (current === "analysis") renderRules();
+      if (current === "reports") renderReport();
+      if (current === "history") renderHistory();
+      if (current === "settings") renderSettings();
+      window.scrollTo(0, 0);
+    }
+
+    function navigate(name) {
+      if (location.hash === `#${name}`) route();
+      else location.hash = name;
+    }
+    window.addEventListener("hashchange", route);
+
+    document.querySelectorAll('[data-action="upload"]').forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!busy) pcapInput.click();
+      });
+    });
+
+    // ---------------------------------------------------------- after every analysis
+    const previous = onResultsRendered;
+    onResultsRendered = (data, opts = {}) => {
+      previous(data, opts);
+      currentResult = data;
+      currentAt = opts.at || new Date().toISOString();
+      if (!opts.fromHistory) saveToHistory(data, currentAt);
+      if (current === "analysis" || current === "home") navigate("dashboard"); // show the results
+    };
+
+    window.NIDSDashboard = Object.assign(window.NIDSDashboard || {}, { buildCsv, loadHistory });
+    refreshCustomTags();
+    route();
   })();
 });
